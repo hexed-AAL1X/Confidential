@@ -11,7 +11,7 @@
  "infinite": false,
  "compressionlevel": -1,
  "nextlayerid": 4,
- "nextobjectid": 58,
+ "nextobjectid": 59,
  "backgroundcolor": "#050607",
  "properties": [
   {
@@ -1004,30 +1004,6 @@
      "visible": true
     },
     {
-     "id": 52,
-     "name": "guardia",
-     "type": "npc",
-     "point": true,
-     "x": 672.0,
-     "y": 890.4,
-     "width": 0,
-     "height": 0,
-     "rotation": 0,
-     "visible": true
-    },
-    {
-     "id": 53,
-     "name": "guardia",
-     "type": "npc",
-     "point": true,
-     "x": 1176.0,
-     "y": 520.8,
-     "width": 0,
-     "height": 0,
-     "rotation": 0,
-     "visible": true
-    },
-    {
      "id": 54,
      "name": "springtrap",
      "type": "npc",
@@ -1096,6 +1072,18 @@
        "value": "desde_arriba"
       }
      ]
+    },
+    {
+     "id": 58,
+     "name": "hawking",
+     "type": "npc",
+     "point": true,
+     "x": 1176.0,
+     "y": 520.8,
+     "width": 0,
+     "height": 0,
+     "rotation": 0,
+     "visible": true
     }
    ]
   }

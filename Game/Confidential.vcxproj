@@ -70,6 +70,7 @@
     <ClCompile Include="SpritePack.cpp" />
     <ClCompile Include="AssetPath.cpp" />
     <ClCompile Include="Map.cpp" />
+    <ClCompile Include="Battle.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Game.hpp" />
@@ -77,6 +78,7 @@
     <ClInclude Include="SpritePack.hpp" />
     <ClInclude Include="AssetPath.hpp" />
     <ClInclude Include="Map.hpp" />
+    <ClInclude Include="Battle.hpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

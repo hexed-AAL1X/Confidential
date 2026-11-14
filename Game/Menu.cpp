@@ -81,6 +81,10 @@ static int difficulty_option = 2;
 static Uint64 new_enter_ticks = 0;
 static Uint64 character_enter_ticks = 0;
 static Uint64 game_last_ns = 0;
+static bool game_paused = false;
+static int pause_option = 0;
+static const char *const PAUSE_LABELS[] = {"CONTINUAR", "SALIR AL MENU"};
+static const int PAUSE_COUNT = (int)(sizeof(PAUSE_LABELS) / sizeof(PAUSE_LABELS[0]));
 static bool menu_visible = false;
 static bool is_exiting = false;
 static Uint64 fade_out_start_ticks = 0;
@@ -122,11 +126,11 @@ static const char *const MENU_OPTIONS[] = {
 };
 static const int MENU_COUNT = 5;
 
-/* Warning styles: STRONG = rojo oscuro + glow rojo claro; IMPORTANT = amarillo + glow naranja. */
+/* Version censurada: verdes (afirmativo) en lugar de rojo/amarillo. */
 enum WarnStyle {
     WARN_NORMAL,
-    WARN_STRONG,
-    WARN_IMPORTANT
+    WARN_STRONG,    /* verde oscuro + glow verde claro */
+    WARN_IMPORTANT  /* verde lima + glow verde */
 };
 
 struct WarnSeg {
@@ -143,64 +147,51 @@ struct WarnLine {
 static const WarnSeg WARN_L0[] = {{"ADVERTENCIA", WARN_STRONG}};
 static const WarnSeg WARN_L1[] = {{"", WARN_NORMAL}};
 static const WarnSeg WARN_L2[] = {
-    {"Este videojuego contiene material, situaciones y representaciones", WARN_NORMAL}
+    {"Este videojuego ", WARN_NORMAL},
+    {"NO", WARN_STRONG},
+    {" contiene material, situaciones y representaciones", WARN_NORMAL}
 };
 static const WarnSeg WARN_L3[] = {
-    {"completamente inapropiados", WARN_STRONG},
-    {", de ", WARN_NORMAL},
-    {"dudoso gusto", WARN_STRONG},
-    {" y ", WARN_NORMAL},
-    {"potencialmente", WARN_STRONG}
+    {"completamente inapropiados, de dudoso gusto ni potencialmente", WARN_NORMAL}
 };
 static const WarnSeg WARN_L4[] = {
-    {"ofensivos", WARN_STRONG},
-    {". ", WARN_NORMAL},
-    {"No se recomienda", WARN_IMPORTANT},
-    {" para ", WARN_NORMAL},
-    {"menores de edad", WARN_STRONG},
-    {", personas que", WARN_NORMAL}
+    {"ofensivos. ", WARN_NORMAL},
+    {"SI se recomienda", WARN_IMPORTANT},
+    {" para menores de edad, personas que", WARN_NORMAL}
 };
 static const WarnSeg WARN_L5[] = {
-    {"aspiren a desarrollar una carrera profesional respetable ni para", WARN_NORMAL}
+    {"aspiren a desarrollar una carrera profesional respetable y para", WARN_NORMAL}
 };
 static const WarnSeg WARN_L6[] = {
-    {"quienes deseen conservar una ", WARN_NORMAL},
-    {"salud mental", WARN_IMPORTANT},
-    {" acorde con las", WARN_NORMAL}
+    {"quienes deseen conservar una salud mental acorde con las", WARN_NORMAL}
 };
 static const WarnSeg WARN_L7[] = {{"convenciones sociales.", WARN_NORMAL}};
 static const WarnSeg WARN_L8[] = {{"", WARN_NORMAL}};
 static const WarnSeg WARN_L9[] = {
-    {"Asimismo, se desaconseja su consumo a toda persona comprometida", WARN_NORMAL}
+    {"Asimismo, se ", WARN_NORMAL},
+    {"ACONSEJA", WARN_IMPORTANT},
+    {" su consumo a toda persona comprometida", WARN_NORMAL}
 };
 static const WarnSeg WARN_L10[] = {
-    {"con el cumplimiento estricto de las ", WARN_NORMAL},
-    {"normas del Estado", WARN_IMPORTANT},
-    {", las ", WARN_NORMAL},
-    {"leyes", WARN_IMPORTANT}
+    {"con el cumplimiento estricto de las normas del Estado, las leyes", WARN_NORMAL}
 };
 static const WarnSeg WARN_L11[] = {
-    {"de la ", WARN_NORMAL},
-    {"Republica del Peru", WARN_IMPORTANT},
-    {" y las ", WARN_NORMAL},
-    {"buenas costumbres", WARN_IMPORTANT},
-    {" promovidas por", WARN_NORMAL}
+    {"de la Republica del Peru y las buenas costumbres promovidas por", WARN_NORMAL}
 };
 static const WarnSeg WARN_L12[] = {{"la sociedad.", WARN_NORMAL}};
 static const WarnSeg WARN_L13[] = {{"", WARN_NORMAL}};
 static const WarnSeg WARN_L14[] = {
-    {"Los desarrolladores", WARN_IMPORTANT},
-    {" no se hacen responsables de ", WARN_NORMAL},
-    {"crisis morales", WARN_STRONG},
-    {",", WARN_NORMAL}
+    {"Los desarrolladores ", WARN_NORMAL},
+    {"SI se hacen responsables", WARN_IMPORTANT},
+    {" de crisis morales,", WARN_NORMAL}
 };
 static const WarnSeg WARN_L15[] = {
-    {"cuestionamientos existenciales ni del ", WARN_NORMAL},
-    {"deterioro de su imagen", WARN_STRONG}
+    {"cuestionamientos existenciales y del ", WARN_NORMAL},
+    {"deterioro", WARN_STRONG},
+    {" de su imagen", WARN_NORMAL}
 };
 static const WarnSeg WARN_L16[] = {
-    {"publica", WARN_STRONG},
-    {" derivados de jugar este titulo.", WARN_NORMAL}
+    {"publica derivados de jugar este titulo.", WARN_NORMAL}
 };
 
 static const WarnLine WARNING_LINES[] = {
@@ -234,16 +225,15 @@ static const int FILE_COUNT = 3;
 
 struct Difficulty {
     const char *name;
-    const char *level;
 };
 
 /* SDL_RenderDebugText only draws ASCII, so no accents. */
 static const Difficulty DIFFICULTIES[] = {
-    {"RECLUTA", "MUY FACIL"},
-    {"AGENTE", "FACIL"},
-    {"OPERATIVO", "NORMAL"},
-    {"VETERANO", "DIFICIL"},
-    {"CLASIFICADO", "MUY DIFICIL"},
+    {"MUY FACIL"},
+    {"FACIL"},
+    {"NORMAL"},
+    {"DIFICIL"},
+    {"MUY DIFICIL"},
 };
 static const int DIFFICULTY_COUNT = (int)(sizeof(DIFFICULTIES) / sizeof(DIFFICULTIES[0]));
 
@@ -764,6 +754,21 @@ static bool orbit_island_ready(void)
     const Uint64 approach_ms =
         ((Uint64)orbit_idle_start * 1000) / (Uint64)ORBIT_APPROACH_FPS;
     return (SDL_GetTicks() - orbit_play_start) >= approach_ms;
+}
+
+/* Jumps the island flyover straight to its idle loop. */
+static void skip_orbit_approach(void)
+{
+    if (orbit_count <= 0 || orbit_idle_start <= 0 || orbit_idle_start >= orbit_count) {
+        return;
+    }
+    const Uint64 approach_ms =
+        ((Uint64)orbit_idle_start * 1000) / (Uint64)ORBIT_APPROACH_FPS;
+    const Uint64 now = SDL_GetTicks();
+    if (orbit_play_start == 0 || now - orbit_play_start < approach_ms) {
+        orbit_play_start = now > approach_ms ? now - approach_ms : 1;
+        orbit_shown = -1;
+    }
 }
 
 static void go_to_load(void)
@@ -1395,6 +1400,39 @@ static void render_load_game(void)
     }
 }
 
+static void render_pause(void)
+{
+    draw_black_overlay(170);
+
+    const float scale = ui_text_scale();
+    SDL_SetRenderScale(renderer, scale, scale);
+    const float sw = (float)logical_w / scale;
+    const float sh = (float)logical_h / scale;
+
+    const char *title = "PAUSA";
+    draw_menu_title(centered_x(sw, title), sh * 0.32f, title);
+
+    float max_w = 0.0f;
+    for (int i = 0; i < PAUSE_COUNT; ++i) {
+        max_w = SDL_max(max_w, text_width(PAUSE_LABELS[i]));
+    }
+    const float left_x = (sw - max_w) * 0.5f;
+    const float first_y = sh * 0.48f;
+    const float line_gap = sh * 0.075f;
+    for (int i = 0; i < PAUSE_COUNT; ++i) {
+        const float y = first_y + i * line_gap;
+        const bool sel = (i == pause_option);
+        if (sel) {
+            draw_menu_text(left_x - (DEBUG_FONT_W * 2), y, ">", true);
+        }
+        draw_menu_text(left_x, y, PAUSE_LABELS[i], sel);
+    }
+
+    SDL_SetRenderScale(renderer, 1.0f, 1.0f);
+    const char *hint = "UP/DOWN  ENTER=Elegir  ESC=Continuar";
+    draw_menu_dim(centered_x((float)logical_w, hint), (float)logical_h - 28.0f, hint);
+}
+
 static void render_new_file(void)
 {
     render_logo();
@@ -1426,13 +1464,6 @@ static void render_new_file(void)
         }
         draw_menu_text(left_x, y, DIFFICULTIES[i].name, sel);
     }
-
-    char level_line[48];
-    std::snprintf(level_line, sizeof(level_line), "(%s)", DIFFICULTIES[difficulty_option].level);
-    draw_menu_dim(
-        centered_x(sw, level_line),
-        first_y + DIFFICULTY_COUNT * line_gap + line_gap * 0.5f,
-        level_line);
 
     SDL_SetRenderScale(renderer, 1.0f, 1.0f);
 
@@ -2013,10 +2044,10 @@ static void draw_warn_text(float x, float y, const char *text, WarnStyle style)
 {
     switch (style) {
         case WARN_STRONG:
-            draw_debug_glow_text(x, y, text, 130, 28, 28, 170, 55, 55);
+            draw_debug_glow_text(x, y, text, 30, 130, 50, 70, 190, 90);
             break;
         case WARN_IMPORTANT:
-            draw_debug_glow_text(x, y, text, 220, 190, 55, 190, 110, 35);
+            draw_debug_glow_text(x, y, text, 150, 225, 70, 70, 170, 50);
             break;
         default:
             SDL_SetRenderDrawColor(renderer, 230, 230, 230, SDL_ALPHA_OPAQUE);
@@ -2082,7 +2113,7 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event)
         return SDL_APP_CONTINUE;
     }
 
-    if (screen == SCREEN_GAME && event->type == SDL_EVENT_MOUSE_WHEEL) {
+    if (screen == SCREEN_GAME && !game_paused && event->type == SDL_EVENT_MOUSE_WHEEL) {
         Game_Event(event);
         return SDL_APP_CONTINUE;
     }
@@ -2145,11 +2176,60 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event)
     }
 
     if (screen == SCREEN_GAME) {
-        if (key_down && Game_Event(event)) {
-            screen = SCREEN_MENU;
-            menu_visible = true;
-            stop_game_music();
-            start_menu_music();
+        if (!key_down) {
+            return SDL_APP_CONTINUE;
+        }
+        if (!game_paused) {
+            if (Game_Event(event)) {
+                game_paused = true;
+                pause_option = 0;
+                if (game_music_track) {
+                    MIX_PauseTrack(game_music_track);
+                }
+            }
+            return SDL_APP_CONTINUE;
+        }
+        bool resume = false;
+        switch (event->key.scancode) {
+            case SDL_SCANCODE_ESCAPE:
+                resume = true;
+                break;
+
+            case SDL_SCANCODE_UP:
+            case SDL_SCANCODE_W:
+                pause_option = (pause_option - 1 + PAUSE_COUNT) % PAUSE_COUNT;
+                play_move();
+                break;
+
+            case SDL_SCANCODE_DOWN:
+            case SDL_SCANCODE_S:
+                pause_option = (pause_option + 1) % PAUSE_COUNT;
+                play_move();
+                break;
+
+            case SDL_SCANCODE_SPACE:
+            case SDL_SCANCODE_RETURN:
+                play_confirm();
+                if (pause_option == 0) {
+                    resume = true;
+                } else {
+                    game_paused = false;
+                    screen = SCREEN_MENU;
+                    menu_visible = true;
+                    stop_game_music();
+                    start_menu_music();
+                }
+                break;
+
+            default:
+                break;
+        }
+        if (resume) {
+            game_paused = false;
+            game_last_ns = SDL_GetTicksNS();
+            if (game_music_track) {
+                MIX_ResumeTrack(game_music_track);
+            }
         }
         return SDL_APP_CONTINUE;
     }
@@ -2217,10 +2297,7 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event)
             case SDL_SCANCODE_SPACE:
             case SDL_SCANCODE_RETURN:
                 play_confirm();
-                SDL_Log(
-                    "New file with difficulty: %s (%s)",
-                    DIFFICULTIES[difficulty_option].name,
-                    DIFFICULTIES[difficulty_option].level);
+                SDL_Log("New file with difficulty: %s", DIFFICULTIES[difficulty_option].name);
                 {
                     char *sprite_path = nullptr;
                     SDL_asprintf(&sprite_path, "%sassets/sprites", Asset_Root());
@@ -2231,6 +2308,7 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event)
                 }
                 Game_Start(DIFFICULTIES[difficulty_option].name);
                 game_last_ns = SDL_GetTicksNS();
+                game_paused = false;
                 stop_menu_music();
                 screen = SCREEN_GAME;
                 break;
@@ -2252,7 +2330,7 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event)
 
     if (!menu_visible) {
         if (!orbit_island_ready()) {
-            return SDL_APP_CONTINUE;
+            skip_orbit_approach();
         }
         menu_visible = true;
         return SDL_APP_CONTINUE;
@@ -2399,7 +2477,7 @@ static void render_menu_options(float scaled_w, float scaled_h)
 
 static void draw_version_label(void)
 {
-    const char *label = "v0.666";
+    const char *label = "v1.666";
     const float pad = 16.0f;
     const float x = (float)logical_w - text_width(label) - pad;
     const float y = (float)logical_h - DEBUG_FONT_W - pad;
@@ -2490,11 +2568,16 @@ SDL_AppResult SDL_AppIterate(void *appstate)
         render_background();
         render_new_file();
     } else if (screen == SCREEN_GAME) {
-        const Uint64 now_ns = SDL_GetTicksNS();
-        Game_Update((float)(now_ns - game_last_ns) / 1e9f);
-        game_last_ns = now_ns;
-        update_game_music();
+        if (!game_paused) {
+            const Uint64 now_ns = SDL_GetTicksNS();
+            Game_Update((float)(now_ns - game_last_ns) / 1e9f);
+            game_last_ns = now_ns;
+            update_game_music();
+        }
         Game_Render(renderer, logical_w, logical_h);
+        if (game_paused) {
+            render_pause();
+        }
     } else {
         render_background();
 

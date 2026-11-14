@@ -270,12 +270,15 @@ struct State {
     std::vector<MapObject> objects;
     std::vector<MapPoint> points;
     std::vector<MapDoor> doors;
+    std::vector<MapZone> zones;
     std::vector<MapBox> solid;
     std::string name;
     std::string exclude; /* ",pack,pack," */
     bool extend_border = false;
     bool populate = false;
     std::string music;
+    std::string objective;
+    std::string intro_script;
 };
 
 State map;
@@ -436,6 +439,8 @@ bool Map_Load(SDL_Renderer *renderer, const char *tmj_path, bool pixel_art)
     map.extend_border = property(tmj, "extender_borde").truthy(false);
     map.populate = property(tmj, "poblar").truthy(false);
     map.music = property(tmj, "musica").string();
+    map.objective = property(tmj, "objetivo").string();
+    map.intro_script = property(tmj, "cinematica_inicio").string();
     map.exclude = "," + property(tmj, "excluir").string() + ",";
     for (const Json &ts : tmj["tilesets"].arr) {
         if (ts["source"].type != Json::STR) {
@@ -490,6 +495,14 @@ bool Map_Load(SDL_Renderer *renderer, const char *tmj_path, bool pixel_art)
                 } else if (o["point"].truthy()) {
                     const std::string &type = o["type"].type == Json::STR ? o["type"].string() : o["class"].string();
                     map.points.push_back(MapPoint{o["name"].string(), type, x, y});
+                } else {
+                    const std::string &type = o["type"].type == Json::STR ? o["type"].string() : o["class"].string();
+                    if (type == "objetivo" || type == "cinematica") {
+                        const float w = (float)o["width"].number() / map.tile_h;
+                        const float h = (float)o["height"].number() / map.tile_h;
+                        map.zones.push_back(MapZone{MapBox{x, y, x + w, y + h}, type, o["name"].string(),
+                                                    property(o, "texto").string(), property(o, "cinematica").string()});
+                    }
                 }
             }
         }
@@ -519,6 +532,9 @@ const std::vector<MapObject> &Map_Objects(void) { return map.objects; }
 const std::vector<MapPoint> &Map_Points(void) { return map.points; }
 const std::vector<MapBox> &Map_SolidBoxes(void) { return map.solid; }
 const std::vector<MapDoor> &Map_Doors(void) { return map.doors; }
+const std::vector<MapZone> &Map_Zones(void) { return map.zones; }
+const std::string &Map_Objective(void) { return map.objective; }
+const std::string &Map_IntroScript(void) { return map.intro_script; }
 const std::string &Map_Name(void) { return map.name; }
 
 bool Map_Populates(void) { return map.populate; }

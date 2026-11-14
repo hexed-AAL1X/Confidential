@@ -24,9 +24,11 @@
  *  - Point objects, by name and type ("jugador", "llegada", "npc"...).
  *  - Doors: rectangles of type "puerta" with the properties "mapa" (another .tmj next to
  *    this one) and "destino" (the name of the point to arrive at there).
+ *  - Zones: rectangles of type "objetivo" or "cinematica" (see MapZone).
  *  - Map properties: "nombre" (shown on arrival), "extender_borde" (repeat the bottom layer
  *    past the edges, e.g. the sea), "poblar" (scatter the cast around) and "excluir" (comma
- *    list of NPC packs that live in other maps, left out of the scattering).
+ *    list of NPC packs that live in other maps, left out of the scattering), "musica",
+ *    "objetivo" and "cinematica_inicio".
  *
  * Images are referenced at HD scale (pixel scale 3). With pixelated graphics the loader uses
  * the same path with hd/ replaced by px/ when that file exists, at pixel scale 1.
@@ -70,6 +72,18 @@ struct MapDoor {
     std::string dest; /* point name in that map */
 };
 
+/* Rectangles that do something when the player walks in: "objetivo" (the floor's goal; the
+   way up opens once every one of them has been reached) and "cinematica" (plays a cutscene
+   once). Properties: "texto" (shown when an objetivo is reached) and "cinematica" (a script
+   in assets/cinematicas). */
+struct MapZone {
+    MapBox area;
+    std::string type;
+    std::string name;
+    std::string text;
+    std::string script;
+};
+
 bool Map_Load(SDL_Renderer *renderer, const char *tmj_path, bool pixel_art);
 void Map_Unload(void);
 bool Map_Loaded(void);
@@ -79,6 +93,11 @@ bool Map_Walkable(int i, int j);
 const std::vector<MapObject> &Map_Objects(void);
 const std::vector<MapPoint> &Map_Points(void);
 const std::vector<MapDoor> &Map_Doors(void);
+const std::vector<MapZone> &Map_Zones(void);
+/* The map's "objetivo" property: what to do on this floor before the way up opens. */
+const std::string &Map_Objective(void);
+/* The map's "cinematica_inicio" property: a cutscene script played the first time you arrive. */
+const std::string &Map_IntroScript(void);
 /* The map's "nombre" property, or the file name. */
 const std::string &Map_Name(void);
 /* Whether the NPC pack is listed in the map's "excluir" property. */

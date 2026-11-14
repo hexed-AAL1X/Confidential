@@ -1,0 +1,30 @@
+# Nivel 1 - Celdas: el despertar del hermano.
+# Coordenadas en casillas del mapa (las mismas que ves en Tiled dividiendo entre 84).
+
+nombre g1 "Guardia"
+negro
+espera 0.8
+texto "Little St. James, Islas Vírgenes. 2004."
+texto "Vine a esta isla buscando a mis hermanos. No llegué muy lejos."
+camara jugador
+mirar jugador abajo
+fundido_entrada 2.0
+espera 0.6
+decir jugador "Mi cabeza... ¿Dónde estoy?"
+
+actor g1 guardia 12.0 6.6 izquierda
+camara 7.0 5.6 1.5
+mover g1 3.6 5.6
+mirar g1 arriba_izquierda
+decir g1 "Vaya, el curioso ya despertó."
+decir g1 "Disfruta tu celda. Arriba deciden qué hacer contigo."
+mirar jugador abajo_derecha
+decir jugador "..."
+mover g1 12.0 6.8 2.6
+quitar g1
+
+camara jugador 1.2
+decir jugador "Dejó la reja mal cerrada. Idiota."
+decir jugador "La que manda aquí abajo es Maxwell. Si quiero subir, tengo que pasar por ella."
+texto "OBJETIVO: derrota a Maxwell, la carcelera de las celdas."
+fin

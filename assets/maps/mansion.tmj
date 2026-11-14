@@ -1645,18 +1645,6 @@
      "visible": true
     },
     {
-     "id": 75,
-     "name": "maxwell",
-     "type": "npc",
-     "point": true,
-     "x": 1092.0,
-     "y": 436.8,
-     "width": 0,
-     "height": 0,
-     "rotation": 0,
-     "visible": true
-    },
-    {
      "id": 76,
      "name": "andrew",
      "type": "npc",
@@ -1711,18 +1699,6 @@
      "point": true,
      "x": 1058.4,
      "y": 638.4,
-     "width": 0,
-     "height": 0,
-     "rotation": 0,
-     "visible": true
-    },
-    {
-     "id": 81,
-     "name": "diddy",
-     "type": "npc",
-     "point": true,
-     "x": 1310.4,
-     "y": 1243.2,
      "width": 0,
      "height": 0,
      "rotation": 0,
