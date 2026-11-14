@@ -62,6 +62,45 @@
             "useAs": [
                 "object"
             ]
+        },
+        {
+            "id": 6,
+            "name": "objetivo",
+            "type": "class",
+            "useAs": [
+                "object"
+            ],
+            "color": "#ffe0a030",
+            "drawFill": true,
+            "members": [
+                {
+                    "name": "texto",
+                    "type": "string",
+                    "value": ""
+                },
+                {
+                    "name": "cinematica",
+                    "type": "string",
+                    "value": ""
+                }
+            ]
+        },
+        {
+            "id": 7,
+            "name": "cinematica",
+            "type": "class",
+            "useAs": [
+                "object"
+            ],
+            "color": "#ffe0a030",
+            "drawFill": true,
+            "members": [
+                {
+                    "name": "cinematica",
+                    "type": "string",
+                    "value": ""
+                }
+            ]
         }
     ]
 }

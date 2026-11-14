@@ -2174,7 +2174,8 @@ struct OptRow {
 static const std::vector<OptRow> OPTS = {
     {0, {"complexion", "Complexion", {{"normal", "Normal"}, {"robusto", "Robusto"}, {"musculoso", "Musculoso"}}, -1}},
     {0, {"altura", "Altura", {{"1.0", "Normal"}, {"1.04", "Alto"}, {"1.08", "Muy alto"}, {"0.92", "Muy bajo"},
-                              {"0.96", "Bajo"}, {"bajito", "Bajito (cabeza grande)"}}, -1}},
+                              {"0.96", "Bajo"}, {"bajito", "Bajito 1.42 m"},
+                              {"bajito_120", "Bajito 1.20 m"}}, -1}},
     {0, {nullptr, "Piel", {}, C3_SKIN}},
     {1, {"pelo", "Pelo", {{"corto", "Corto"}, {"calvo", "Calvo"}, {"tupe", "Tupe"}, {"rizado", "Rizado"},
                           {"largo", "Largo"}, {"largo_rizado", "Largo rizado"}}, C3_HAIR}},

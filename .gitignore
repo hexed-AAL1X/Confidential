@@ -6,3 +6,4 @@ deps/
 *.VC.db
 *.aps
 compile_flags.txt
+assets/music/

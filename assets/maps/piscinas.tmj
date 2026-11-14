@@ -11,7 +11,7 @@
  "infinite": false,
  "compressionlevel": -1,
  "nextlayerid": 4,
- "nextobjectid": 59,
+ "nextobjectid": 60,
  "backgroundcolor": "#060809",
  "properties": [
   {
@@ -1128,6 +1128,18 @@
        "value": "salida_mansion"
       }
      ]
+    },
+    {
+     "id": 59,
+     "name": "diddy",
+     "type": "npc",
+     "point": true,
+     "x": 840.0,
+     "y": 672.0,
+     "width": 0,
+     "height": 0,
+     "rotation": 0,
+     "visible": true
     }
    ]
   }

@@ -1,0 +1,11 @@
+# Nivel 1 - Celdas: el hermano encuentra la tarjeta en el escritorio de los guardias.
+
+camara jugador
+mirar jugador arriba_derecha
+espera 0.4
+decir jugador "Aquí está. Tarjeta de acceso, nivel uno."
+decir jugador "Todavía no sé cuántos pisos hay hasta arriba. Pero voy a subir todos."
+camara 32.0 3.6 1.6
+espera 0.8
+camara jugador 1.0
+fin

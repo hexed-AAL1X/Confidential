@@ -1,5 +1,6 @@
 #include "Game.hpp"
 #include "AssetPath.hpp"
+#include "Battle.hpp"
 #include "Map.hpp"
 #include "Settings.hpp"
 #include "SpritePack.hpp"
@@ -10,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -66,16 +68,28 @@ struct Npc {
     float target_x;
     float target_y;
     float wait;
+    float alert;  /* seconds left chasing the player (hostile NPCs that spotted him) */
+    float spot_t; /* the "!" over the head after spotting him */
+    float seen_x; /* where the player was last seen */
+    float seen_y;
 };
+
 
 static const int ARENA_N = 14;
 static const float PLAYER_RADIUS = 0.3f;
-static const float WALK_SPEED = 3.2f;
-static const float DASH_SPEED = 13.0f;
+static const float WALK_SPEED = 4.2f;
+static const float DASH_SPEED = 15.0f;
+static const float NPC_SPEED_SCALE = 1.25f; /* on top of each kind's own speed */
+static const float CHASE_SPEED_SCALE = 1.75f;
+static const float SIGHT_RANGE = 7.0f;     /* tiles */
+static const float SIGHT_COS = 0.42f;      /* cos of the half-angle of the field of view (~65 degrees) */
+static const float NOTICE_RANGE = 1.8f;    /* felt even from behind */
+static const float CHASE_MEMORY = 2.5f;    /* seconds they keep chasing after losing sight */
 static const float DASH_TIME = 0.14f;
 static const float DASH_COOLDOWN = 0.45f;
 static const float GHOST_LIFE = 0.25f;
 static const float PLAYER_MAX_HP = 100.0f;
+static const int PLAYER_MAX_MP = 30;
 struct NpcKind {
     const char *pack; /* folder in assets/sprites */
     float radius;
@@ -128,7 +142,7 @@ static const NpcKind BUILTIN_KINDS[] = {
     {"georgie", 0.3f, 1.4f, 1, 39},
     {"pete", 0.3f, 1.4f, 1, 39},
     {"springtrap", 0.34f, 1.0f, 1, -1},
-    {"guardia", 0.32f, 1.6f, 2, -1},
+    {"guardia", 0.32f, 1.6f, 0, -1}, /* only in cutscenes for now */
     {"epstein", 0.32f, 1.1f, 1, -1},
     {"purple_guy", 0.3f, 1.5f, 1, -1},
     {"gary_coleman", 0.26f, 1.5f, 1, -1},
@@ -306,6 +320,7 @@ static std::vector<Ghost> ghosts;
 static std::vector<Npc> npcs;
 static const char *difficulty = "";
 static float player_hp = PLAYER_MAX_HP;
+static int player_mp = PLAYER_MAX_MP;
 
 static SDL_Renderer *rend = nullptr;
 static float P = 6.0f;
@@ -425,6 +440,7 @@ static const char *const START_MAP = "celdas.tmj";
 static SDL_Renderer *map_renderer = nullptr;
 static std::string maps_dir;
 static std::string cur_map;
+static std::string g_sprites_root; /* assets/sprites, for loading hd battle sprites on demand */
 /* Door transition: fade to black, switch maps, fade back in. */
 static int fade_state = 0; /* 0 none, 1 going out, 2 coming in */
 static float fade = 0.0f;
@@ -432,6 +448,9 @@ static MapDoor pending_door;
 /* Set on arrival while standing in the door just used, so it doesn't send you back. */
 static bool door_lock = false;
 static float banner_t = 0.0f;
+static std::string last_arrival = "jugador"; /* where a defeat sends you back to */
+static void on_map_entered(void);
+static void show_notice(const std::string &text, float seconds = 3.5f);
 
 static void place_player(const char *point)
 {
@@ -574,12 +593,687 @@ static bool enter_map(const std::string &file, const char *arrival)
         return false;
     }
     cur_map = file;
+    last_arrival = arrival;
     place_player(arrival);
     player.dash_t = 0.0f;
     populate();
     door_lock = player_in_door(nullptr);
     banner_t = 2.5f;
+    on_map_entered();
     return true;
+}
+
+/* ---------------------------------------------------------------- fights */
+
+/* Progress up the tower (also used by the climb section below). */
+static std::vector<std::string> cleared_maps;
+static std::vector<std::string> played_scripts;
+
+/* Each floor's boss and who fights alongside him. The boss stands on the map; his allies
+   only show up in the fight. Beating the boss opens the way up. */
+struct Boss {
+    const char *pack;
+    std::vector<const char *> allies;
+};
+static const Boss BOSSES[] = {
+    {"maxwell", {}},                            /* Celdas: the warden */
+    {"hawking", {"gates"}},                     /* Tuberias: the scientists */
+    {"lavey", {"cult_priest", "cult_priest"}},  /* Templo: the occultist and his priests */
+    {"trump", {"clinton"}},                     /* Fiesta */
+    {"diddy", {}},                              /* Piscinas */
+    {"epstein", {}},                            /* Exterior: the final boss */
+};
+
+static const Boss *boss_of_pack(const std::string &pack)
+{
+    for (const Boss &b : BOSSES) {
+        if (pack == b.pack) {
+            return &b;
+        }
+    }
+    return nullptr;
+}
+
+/* The bosses: they chase on sight and fight when they catch you (a turn-based fight). */
+static bool npc_hostile(int kind)
+{
+    return boss_of_pack(NPC_KINDS[kind].pack) != nullptr;
+}
+
+
+static std::vector<int> battle_npcs; /* indices into npcs of who's in the fight (just the boss on the map) */
+static float battle_cooldown = 0.0f;  /* no new fight right after one */
+
+/* Removes an NPC, keeping the followers' leader indices right. */
+static void remove_npc(int index)
+{
+    npcs.erase(npcs.begin() + index);
+    for (Npc &n : npcs) {
+        if (n.leader == index) {
+            n.leader = -1;
+        } else if (n.leader > index) {
+            --n.leader;
+        }
+    }
+}
+
+/* Running into a boss starts a fight with him and his party. */
+static void check_encounter(void)
+{
+    if (battle_cooldown > 0.0f) {
+        return;
+    }
+    int first = -1;
+    for (int k = 0; k < (int)npcs.size() && first < 0; ++k) {
+        const Npc &n = npcs[k];
+        if (!npc_hostile(n.kind) || n.leader != -1) {
+            continue;
+        }
+        const float dx = player.x - n.x;
+        const float dy = player.y - n.y;
+        const float r = PLAYER_RADIUS + NPC_KINDS[n.kind].radius + 0.15f;
+        if (dx * dx + dy * dy < r * r) {
+            first = k;
+        }
+    }
+    if (first < 0) {
+        return;
+    }
+    battle_npcs = {first};
+    std::vector<BattleFoe> foes;
+    foes.push_back(BattleFoe{NPC_KINDS[npcs[first].kind].pack, npcs[first].kind});
+    if (const Boss *b = boss_of_pack(NPC_KINDS[npcs[first].kind].pack)) {
+        for (const char *ally : b->allies) {
+            foes.push_back(BattleFoe{ally, kind_of_pack(ally)});
+        }
+    }
+    player.moving = false;
+    player.dash_t = 0.0f;
+    Battle_Start(BattleHero{playable().name, -1, player_hp, PLAYER_MAX_HP, player_mp, PLAYER_MAX_MP}, foes);
+}
+
+/* After the end screen: the beaten go away; a defeat starts the floor over. */
+static void finish_battle(void)
+{
+    const BattleResult r = Battle_Result();
+    player_hp = SDL_max(1.0f, Battle_HeroHP());
+    player_mp = Battle_HeroMP();
+    Battle_Clear();
+    battle_cooldown = 1.5f;
+    for (Npc &n : npcs) {
+        n.alert = 0.0f;
+    }
+    if (r == BATTLE_WON) {
+        std::vector<int> gone = battle_npcs;
+        std::sort(gone.rbegin(), gone.rend());
+        for (int k : gone) {
+            if (k < (int)npcs.size()) {
+                remove_npc(k);
+            }
+        }
+        player_mp = SDL_min(PLAYER_MAX_MP, player_mp + 4);
+        /* Beating the floor's boss opens the way up. */
+        if (std::find(cleared_maps.begin(), cleared_maps.end(), cur_map) == cleared_maps.end()) {
+            cleared_maps.push_back(cur_map);
+        }
+        show_notice("Jefe derrotado: la salida esta abierta");
+    } else {
+        player_hp = PLAYER_MAX_HP;
+        player_mp = PLAYER_MAX_MP;
+        const std::string map = cur_map;
+        const std::string arrival = last_arrival;
+        enter_map(map, arrival.c_str());
+        show_notice("Vuelves a intentarlo");
+    }
+    battle_npcs.clear();
+}
+
+/* ---------------------------------------------------------------- the climb */
+
+/* Floors from the bottom up. You only go up: a floor's way up opens once its goal is done,
+   and there's no going back down. */
+static const char *const FLOORS[] = {"celdas.tmj", "tuberias.tmj", "templo.tmj", "mansion.tmj", "piscinas.tmj", "isla.tmj"};
+static const int FLOOR_COUNT = (int)(sizeof(FLOORS) / sizeof(FLOORS[0]));
+static std::vector<bool> zone_done; /* per zone of the current map */
+static std::string notice;
+static float notice_t = 0.0f;
+
+static int floor_of(const std::string &file)
+{
+    for (int k = 0; k < FLOOR_COUNT; ++k) {
+        if (file == FLOORS[k]) {
+            return k;
+        }
+    }
+    return -1;
+}
+
+static bool listed(const std::vector<std::string> &list, const std::string &s)
+{
+    return std::find(list.begin(), list.end(), s) != list.end();
+}
+
+static bool has_objective_zones(void)
+{
+    for (const MapZone &z : Map_Zones()) {
+        if (z.type == "objetivo") {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A boss is on this floor and still standing. */
+static bool has_live_boss(void)
+{
+    for (const Npc &n : npcs) {
+        if (npc_hostile(n.kind) && n.leader == -1) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The way up opens once the floor's goal is met: beating its boss, or reaching every
+   objective zone. A floor with neither is open from the start. */
+static bool floor_cleared(void)
+{
+    if (listed(cleared_maps, cur_map)) {
+        return true;
+    }
+    return !has_objective_zones() && !has_live_boss();
+}
+
+static void show_notice(const std::string &text, float seconds)
+{
+    notice = text;
+    notice_t = seconds;
+}
+
+static bool in_box(const MapBox &b, float x, float y)
+{
+    return x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1;
+}
+
+/* SDL_RenderDebugText only draws ASCII: accented letters lose the accent, ¿ and ¡ go. */
+static std::string to_ascii(const std::string &s)
+{
+    static const char *const FROM[] = {"á", "é", "í", "ó", "ú", "Á", "É", "Í", "Ó", "Ú", "ñ", "Ñ", "ü", "Ü", "¿", "¡", "“", "”", "‘", "’", "…", "—", "–"};
+    static const char *const TO[] = {"a", "e", "i", "o", "u", "A", "E", "I", "O", "U", "n", "N", "u", "U", "", "", "\"", "\"", "'", "'", "...", "-", "-"};
+    std::string out;
+    for (size_t i = 0; i < s.size();) {
+        bool hit = false;
+        for (size_t k = 0; k < sizeof(FROM) / sizeof(FROM[0]); ++k) {
+            const size_t n = std::strlen(FROM[k]);
+            if (s.compare(i, n, FROM[k]) == 0) {
+                out += TO[k];
+                i += n;
+                hit = true;
+                break;
+            }
+        }
+        if (!hit) {
+            const unsigned char c = (unsigned char)s[i];
+            if (c < 0x80) {
+                out += (char)c;
+                ++i;
+            } else {
+                out += '?';
+                ++i;
+                while (i < s.size() && ((unsigned char)s[i] & 0xC0) == 0x80) {
+                    ++i;
+                }
+            }
+        }
+    }
+    return out;
+}
+
+/* ---------------------------------------------------------------- cutscenes */
+
+/* Scripts in assets/cinematicas, one command per line ('#' starts a comment):
+     negro                          screen black at once
+     fundido_entrada S / fundido_salida S   fade from / to black over S seconds
+     espera S
+     texto "..."                    caption in the middle of the screen, waits for a key
+     decir QUIEN "..."              dialogue box (QUIEN: jugador, an actor, or - for none)
+     nombre QUIEN "Nombre"          name shown in the dialogue box
+     actor ID PACK X Y [DIR]        puts a character (an NPC sprite pack) at tile X,Y
+     mover QUIEN X Y [VEL]          walks there and waits; mover_y_seguir doesn't wait
+     mirar QUIEN DIR                abajo, arriba, izquierda, derecha, abajo_izquierda...
+     quitar ID
+     camara X Y [S] / camara jugador [S]    pans the camera (S seconds)
+     objetivo_cumplido              this floor's goal is done
+     fin
+   ENTER/SPACE moves the text on, TAB skips the whole scene. */
+struct CineActor {
+    std::string id;
+    std::string label;
+    int kind;
+    float x, y;
+    Facing facing;
+    bool moving;
+    float anim_t;
+    float tx, ty, speed;
+};
+
+struct Cine {
+    bool active = false;
+    bool instant = false;
+    std::vector<std::vector<std::string>> lines;
+    size_t pc = 0;
+    int waiting = 0; /* 0 none, 1 time, 2 walk, 3 text */
+    float wait_t = 0.0f;
+    std::string walker;
+    std::string speaker;
+    std::string text;
+    bool caption = false;
+    float text_t = 0.0f;
+    float black = 0.0f, black_from = 0.0f, black_to = 0.0f, black_t = 0.0f, black_dur = 0.0f;
+    bool cam_set = false;
+    bool cam_player = false;
+    float cam_x = 0.0f, cam_y = 0.0f, cam_fx = 0.0f, cam_fy = 0.0f, cam_tx = 0.0f, cam_ty = 0.0f, cam_t = 0.0f,
+          cam_dur = 0.0f;
+    float bars = 0.0f;
+    std::vector<CineActor> actors;
+    std::vector<std::pair<std::string, std::string>> names;
+};
+static Cine cine;
+static const float CINE_TEXT_CPS = 45.0f;
+
+static std::vector<std::string> split_command(const std::string &line)
+{
+    std::vector<std::string> out;
+    size_t i = 0;
+    while (i < line.size()) {
+        while (i < line.size() && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) {
+            ++i;
+        }
+        if (i >= line.size() || line[i] == '#') {
+            break;
+        }
+        std::string tok;
+        if (line[i] == '"') {
+            ++i;
+            while (i < line.size() && line[i] != '"') {
+                tok += line[i++];
+            }
+            ++i;
+        } else {
+            while (i < line.size() && line[i] != ' ' && line[i] != '\t' && line[i] != '\r') {
+                tok += line[i++];
+            }
+        }
+        out.push_back(tok);
+    }
+    return out;
+}
+
+static bool parse_facing(const std::string &s, Facing *f)
+{
+    static const struct {
+        const char *name;
+        Facing f;
+    } DIRS[] = {{"abajo", FACE_DOWN}, {"arriba", FACE_UP}, {"izquierda", FACE_LEFT}, {"derecha", FACE_RIGHT},
+                {"abajo_izquierda", FACE_DOWN_LEFT}, {"abajo_derecha", FACE_DOWN_RIGHT},
+                {"arriba_izquierda", FACE_UP_LEFT}, {"arriba_derecha", FACE_UP_RIGHT}};
+    for (const auto &d : DIRS) {
+        if (s == d.name) {
+            *f = d.f;
+            return true;
+        }
+    }
+    return false;
+}
+
+static float arg_f(const std::vector<std::string> &c, size_t k, float fallback)
+{
+    return k < c.size() ? (float)SDL_atof(c[k].c_str()) : fallback;
+}
+
+static CineActor *cine_actor(const std::string &id)
+{
+    for (CineActor &a : cine.actors) {
+        if (a.id == id) {
+            return &a;
+        }
+    }
+    return nullptr;
+}
+
+static std::string cine_label(const std::string &who)
+{
+    for (const auto &n : cine.names) {
+        if (n.first == who) {
+            return n.second;
+        }
+    }
+    if (who == "jugador") {
+        return playable().name;
+    }
+    if (const CineActor *a = cine_actor(who)) {
+        return a->label;
+    }
+    return who == "-" ? "" : who;
+}
+
+static void cine_end(void)
+{
+    cine = Cine{};
+    banner_t = 2.5f;
+}
+
+/* Runs commands until one has to wait (or all of them, when skipping). */
+static void cine_run(void)
+{
+    while (cine.active && cine.waiting == 0) {
+        if (cine.pc >= cine.lines.size()) {
+            cine_end();
+            return;
+        }
+        const std::vector<std::string> &c = cine.lines[cine.pc++];
+        const std::string &op = c[0];
+        if (op == "fin") {
+            cine.pc = cine.lines.size();
+        } else if (op == "negro") {
+            cine.black = 1.0f;
+            cine.black_dur = 0.0f;
+        } else if (op == "fundido_entrada" || op == "fundido_salida") {
+            cine.black_from = cine.black;
+            cine.black_to = op == "fundido_salida" ? 1.0f : 0.0f;
+            cine.black_dur = cine.instant ? 0.0f : arg_f(c, 1, 1.0f);
+            cine.black_t = 0.0f;
+            if (cine.black_dur <= 0.0f) {
+                cine.black = cine.black_to;
+            } else {
+                cine.waiting = 1;
+                cine.wait_t = cine.black_dur;
+            }
+        } else if (op == "espera") {
+            if (!cine.instant) {
+                cine.waiting = 1;
+                cine.wait_t = arg_f(c, 1, 1.0f);
+            }
+        } else if ((op == "texto" && c.size() >= 2) || (op == "decir" && c.size() >= 3)) {
+            if (!cine.instant) {
+                cine.caption = op == "texto";
+                cine.speaker = cine.caption ? "" : cine_label(c[1]);
+                cine.text = to_ascii(c[cine.caption ? 1 : 2]);
+                cine.text_t = 0.0f;
+                cine.waiting = 3;
+            }
+        } else if (op == "nombre" && c.size() >= 3) {
+            cine.names.emplace_back(c[1], c[2]);
+        } else if (op == "actor" && c.size() >= 5) {
+            CineActor a{};
+            a.id = c[1];
+            a.label = c[1];
+            a.kind = kind_of_pack(c[2]);
+            a.x = a.tx = arg_f(c, 3, 0.0f);
+            a.y = a.ty = arg_f(c, 4, 0.0f);
+            a.facing = FACE_DOWN;
+            if (c.size() >= 6) {
+                parse_facing(c[5], &a.facing);
+            }
+            if (a.kind < 0) {
+                SDL_Log("Cinematic: no NPC pack \"%s\"", c[2].c_str());
+            } else {
+                cine.actors.push_back(a);
+            }
+        } else if ((op == "mover" || op == "mover_y_seguir") && c.size() >= 4) {
+            const float x = arg_f(c, 2, 0.0f);
+            const float y = arg_f(c, 3, 0.0f);
+            const float speed = arg_f(c, 4, 2.2f);
+            if (c[1] == "jugador") {
+                if (cine.instant) {
+                    player.x = x;
+                    player.y = y;
+                } else {
+                    CineActor *p = cine_actor("jugador");
+                    if (!p) {
+                        CineActor a{};
+                        a.id = "jugador";
+                        a.kind = -1;
+                        cine.actors.push_back(a);
+                        p = &cine.actors.back();
+                    }
+                    p->tx = x;
+                    p->ty = y;
+                    p->speed = speed;
+                }
+            } else if (CineActor *a = cine_actor(c[1])) {
+                a->tx = x;
+                a->ty = y;
+                a->speed = speed;
+                if (cine.instant) {
+                    a->x = x;
+                    a->y = y;
+                }
+            }
+            if (op == "mover" && !cine.instant) {
+                cine.waiting = 2;
+                cine.walker = c[1];
+            }
+        } else if (op == "mirar" && c.size() >= 3) {
+            Facing f;
+            if (parse_facing(c[2], &f)) {
+                if (c[1] == "jugador") {
+                    player.facing = f;
+                } else if (CineActor *a = cine_actor(c[1])) {
+                    a->facing = f;
+                }
+            }
+        } else if (op == "quitar" && c.size() >= 2) {
+            cine.actors.erase(std::remove_if(cine.actors.begin(), cine.actors.end(),
+                                             [&](const CineActor &a) { return a.id == c[1] && a.id != "jugador"; }),
+                              cine.actors.end());
+        } else if (op == "camara" && c.size() >= 2) {
+            const bool on_player = c[1] == "jugador";
+            const float dur = cine.instant ? 0.0f : arg_f(c, on_player ? 2 : 3, 0.0f);
+            cine.cam_fx = cine.cam_set ? cine.cam_x : player.x;
+            cine.cam_fy = cine.cam_set ? cine.cam_y : player.y;
+            cine.cam_player = on_player;
+            cine.cam_tx = on_player ? player.x : arg_f(c, 1, player.x);
+            cine.cam_ty = on_player ? player.y : arg_f(c, 2, player.y);
+            cine.cam_t = 0.0f;
+            cine.cam_dur = dur;
+            cine.cam_set = true;
+            if (dur <= 0.0f) {
+                cine.cam_x = cine.cam_tx;
+                cine.cam_y = cine.cam_ty;
+            } else {
+                cine.waiting = 1;
+                cine.wait_t = dur;
+            }
+        } else if (op == "objetivo_cumplido") {
+            if (!listed(cleared_maps, cur_map)) {
+                cleared_maps.push_back(cur_map);
+            }
+        } else {
+            SDL_Log("Cinematic: unknown command \"%s\"", op.c_str());
+        }
+    }
+}
+
+static void cine_start(const std::string &file)
+{
+    if (file.empty() || listed(played_scripts, file)) {
+        return;
+    }
+    played_scripts.push_back(file);
+    const std::string path = std::string(Asset_Root()) + "assets/cinematicas/" + file;
+    size_t size = 0;
+    char *data = (char *)SDL_LoadFile(path.c_str(), &size);
+    if (!data) {
+        SDL_Log("Cinematic %s not found: %s", path.c_str(), SDL_GetError());
+        return;
+    }
+    cine = Cine{};
+    std::string text(data, size);
+    SDL_free(data);
+    size_t start = 0;
+    while (start <= text.size()) {
+        size_t end = text.find('\n', start);
+        if (end == std::string::npos) {
+            end = text.size();
+        }
+        std::vector<std::string> c = split_command(text.substr(start, end - start));
+        if (!c.empty()) {
+            cine.lines.push_back(std::move(c));
+        }
+        start = end + 1;
+    }
+    cine.active = !cine.lines.empty();
+    player.moving = false;
+    player.dash_t = 0.0f;
+    cine_run();
+}
+
+static void cine_skip(void)
+{
+    cine.instant = true;
+    cine.waiting = 0;
+    if (cine.black_dur > 0.0f) {
+        cine.black = cine.black_to;
+    }
+    for (CineActor &a : cine.actors) {
+        if (a.id == "jugador") {
+            player.x = a.tx;
+            player.y = a.ty;
+        } else {
+            a.x = a.tx;
+            a.y = a.ty;
+        }
+    }
+    cine_run();
+}
+
+static void cine_advance(void)
+{
+    if (cine.waiting != 3) {
+        return;
+    }
+    if (cine.text_t * CINE_TEXT_CPS < (float)cine.text.size()) {
+        cine.text_t = (float)cine.text.size() / CINE_TEXT_CPS;
+        return;
+    }
+    cine.waiting = 0;
+    cine.text.clear();
+    cine_run();
+}
+
+static void cine_update(float dt)
+{
+    cine.bars = SDL_min(1.0f, cine.bars + dt * 3.0f);
+    cine.text_t += dt;
+    if (cine.black_dur > 0.0f && cine.black_t < cine.black_dur) {
+        cine.black_t += dt;
+        const float t = SDL_min(1.0f, cine.black_t / cine.black_dur);
+        cine.black = cine.black_from + (cine.black_to - cine.black_from) * t;
+    }
+    if (cine.cam_set) {
+        if (cine.cam_player) {
+            cine.cam_tx = player.x;
+            cine.cam_ty = player.y;
+        }
+        if (cine.cam_dur > 0.0f && cine.cam_t < cine.cam_dur) {
+            cine.cam_t += dt;
+            float t = SDL_min(1.0f, cine.cam_t / cine.cam_dur);
+            t = t * t * (3.0f - 2.0f * t);
+            cine.cam_x = cine.cam_fx + (cine.cam_tx - cine.cam_fx) * t;
+            cine.cam_y = cine.cam_fy + (cine.cam_ty - cine.cam_fy) * t;
+        } else {
+            cine.cam_x = cine.cam_tx;
+            cine.cam_y = cine.cam_ty;
+        }
+    }
+    bool walker_there = true;
+    for (CineActor &a : cine.actors) {
+        const bool is_player = a.id == "jugador";
+        float &x = is_player ? player.x : a.x;
+        float &y = is_player ? player.y : a.y;
+        const float dx = a.tx - x;
+        const float dy = a.ty - y;
+        const float dist = SDL_sqrtf(dx * dx + dy * dy);
+        const bool was_moving = a.moving;
+        a.moving = dist > 0.02f;
+        if (a.moving) {
+            const float step = SDL_min(dist, a.speed * dt);
+            x += dx / dist * step;
+            y += dy / dist * step;
+            a.facing = world_to_facing(dx, dy);
+            if (a.id == cine.walker) {
+                walker_there = false;
+            }
+        }
+        if (is_player) {
+            player.moving = a.moving;
+            if (a.moving) {
+                player.facing = a.facing;
+                player.walk_t += dt;
+            }
+            if (player.moving != player.anim_moving) {
+                player.anim_moving = player.moving;
+                player.anim_t = 0.0f;
+            }
+        } else if (a.moving != was_moving) {
+            a.anim_t = 0.0f;
+        }
+        a.anim_t += dt;
+    }
+    if (cine.waiting == 1) {
+        cine.wait_t -= dt;
+        if (cine.wait_t <= 0.0f) {
+            cine.waiting = 0;
+        }
+    } else if (cine.waiting == 2 && walker_there) {
+        cine.waiting = 0;
+    }
+    if (cine.waiting == 0) {
+        cine_run();
+    }
+}
+
+/* A new map (or the start): its zones are fresh, and its intro plays the first time. */
+static void on_map_entered(void)
+{
+    zone_done.assign(Map_Zones().size(), false);
+    notice_t = 0.0f;
+    if (Map_Loaded()) {
+        cine_start(Map_IntroScript());
+    }
+}
+
+static void check_zones(void)
+{
+    const std::vector<MapZone> &zones = Map_Zones();
+    if (zone_done.size() != zones.size()) {
+        zone_done.assign(zones.size(), false);
+    }
+    bool goal_left = false;
+    bool goal_reached = false;
+    for (size_t k = 0; k < zones.size(); ++k) {
+        const MapZone &z = zones[k];
+        if (!zone_done[k] && in_box(z.area, player.x, player.y)) {
+            zone_done[k] = true;
+            if (z.type == "objetivo") {
+                goal_reached = true;
+                if (!z.text.empty()) {
+                    show_notice(z.text);
+                }
+            }
+            cine_start(z.script);
+        }
+        if (z.type == "objetivo" && !zone_done[k]) {
+            goal_left = true;
+        }
+    }
+    if (goal_reached && !goal_left && !listed(cleared_maps, cur_map)) {
+        cleared_maps.push_back(cur_map);
+        if (notice_t <= 0.0f) {
+            show_notice("Objetivo cumplido: la salida esta abierta");
+        }
+    }
 }
 
 const char *Game_Music(void)
@@ -595,8 +1289,16 @@ void Game_Start(const char *difficulty_label)
     player.y = ARENA_N * 0.5f - 2.0f;
     player.facing = FACE_DOWN;
     player_hp = PLAYER_MAX_HP;
+    player_mp = PLAYER_MAX_MP;
+    Battle_Clear();
+    battle_npcs.clear();
+    battle_cooldown = 0.0f;
+    last_arrival = "jugador";
     fade_state = 0;
     fade = 0.0f;
+    cine = Cine{};
+    cleared_maps.clear();
+    played_scripts.clear();
     if (Map_Loaded() && cur_map != START_MAP) {
         enter_map(START_MAP, "jugador");
         return;
@@ -607,6 +1309,7 @@ void Game_Start(const char *difficulty_label)
     }
     door_lock = false;
     populate();
+    on_map_entered();
 }
 
 bool Game_Event(const SDL_Event *event)
@@ -622,8 +1325,21 @@ bool Game_Event(const SDL_Event *event)
     if (event->type != SDL_EVENT_KEY_DOWN || event->key.repeat) {
         return false;
     }
+    if (Battle_Active()) {
+        return Battle_Event(event);
+    }
     if (event->key.scancode == SDL_SCANCODE_ESCAPE) {
         return true;
+    }
+    if (cine.active) {
+        const SDL_Scancode sc = event->key.scancode;
+        if (sc == SDL_SCANCODE_TAB) {
+            cine_skip();
+        } else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_SPACE || sc == SDL_SCANCODE_E ||
+                   sc == SDL_SCANCODE_KP_ENTER) {
+            cine_advance();
+        }
+        return false;
     }
     if (Settings_ActionPressed(event->key.scancode, ACTION_DASH) && player.dash_cd <= 0.0f) {
         const bool *keys = SDL_GetKeyboardState(nullptr);
@@ -744,7 +1460,7 @@ static void update_follower(Npc &n, float dt)
     n.moving = dist > 0.2f;
     if (n.moving) {
         /* Hurry a bit when falling behind. */
-        const float speed = kind.speed * (dist > 1.0f ? 1.6f : 1.0f);
+        const float speed = kind.speed * NPC_SPEED_SCALE * (dist > 1.0f ? 1.6f : 1.0f);
         const float step = SDL_min(dist, speed * dt);
         n.x += dx / dist * step;
         n.y += dy / dist * step;
@@ -756,12 +1472,77 @@ static void update_follower(Npc &n, float dt)
 }
 
 /* Rolls to a random spot, waits a few seconds, picks another. Stops when the player is in the way. */
+/* Hostile NPCs see ahead of them (a cone, blocked by walls and solid things) and feel the
+   player when he's right next to them. */
+static bool npc_sees_player(const Npc &n)
+{
+    const float dx = player.x - n.x;
+    const float dy = player.y - n.y;
+    const float d2 = dx * dx + dy * dy;
+    if (d2 < NOTICE_RANGE * NOTICE_RANGE) {
+        return true;
+    }
+    if (d2 > SIGHT_RANGE * SIGHT_RANGE) {
+        return false;
+    }
+    float sx, sy, fx = 1.0f, fy = 0.0f;
+    facing_to_screen(n.facing, &sx, &sy);
+    screen_to_world_dir(sx, sy, &fx, &fy);
+    const float d = SDL_sqrtf(d2);
+    if ((dx * fx + dy * fy) / d < SIGHT_COS) {
+        return false;
+    }
+    return world_path_free(n.x, n.y, player.x, player.y, 0.05f);
+}
+
+/* Spotted him: run after him while he's in sight, and a little after losing him. */
+static bool update_chase(Npc &n, float dt)
+{
+    n.spot_t = SDL_max(0.0f, n.spot_t - dt);
+    if (!npc_hostile(n.kind) || n.leader != -1 || battle_cooldown > 0.0f) {
+        n.alert = 0.0f;
+        return false;
+    }
+    if (npc_sees_player(n)) {
+        if (n.alert <= 0.0f) {
+            n.spot_t = 0.9f;
+        }
+        n.alert = CHASE_MEMORY;
+        n.seen_x = player.x;
+        n.seen_y = player.y;
+    }
+    if (n.alert <= 0.0f) {
+        return false;
+    }
+    n.alert -= dt;
+    const NpcKind &kind = NPC_KINDS[n.kind];
+    const float dx = n.seen_x - n.x;
+    const float dy = n.seen_y - n.y;
+    const float dist = SDL_sqrtf(dx * dx + dy * dy);
+    if (dist < 0.15f) {
+        n.alert = SDL_min(n.alert, 0.6f); /* where he was, and he's gone: look around a moment */
+        return true;
+    }
+    const float step = SDL_min(dist, kind.speed * NPC_SPEED_SCALE * CHASE_SPEED_SCALE * dt);
+    n.x += dx / dist * step;
+    n.y += dy / dist * step;
+    collide_world(&n.x, &n.y, kind.radius);
+    n.facing = world_to_facing(dx, dy);
+    n.moving = true;
+    if (n.alert <= 0.0f) {
+        n.wait = 1.0f;
+    }
+    return true;
+}
+
 static void update_npc(Npc &n, float dt)
 {
     const NpcKind &kind = NPC_KINDS[n.kind];
     const bool was_moving = n.moving;
     n.moving = false;
-    if (n.leader != -1) {
+    if (update_chase(n, dt)) {
+        /* chasing */
+    } else if (n.leader != -1) {
         update_follower(n, dt);
     } else if (n.wait > 0.0f) {
         n.wait -= dt;
@@ -791,7 +1572,7 @@ static void update_npc(Npc &n, float dt)
             /* Someone is in the way: wait a moment, then try somewhere else. */
             n.wait = 0.8f;
         } else {
-            const float step = SDL_min(dist, kind.speed * dt);
+            const float step = SDL_min(dist, kind.speed * NPC_SPEED_SCALE * dt);
             const float ox = n.x;
             const float oy = n.y;
             n.x += dx / dist * step;
@@ -814,7 +1595,18 @@ static void update_npc(Npc &n, float dt)
 void Game_Update(float dt)
 {
     dt = SDL_min(dt, 0.05f);
+    if (Battle_Active()) {
+        Battle_Update(dt);
+        return;
+    }
+    if (Battle_Result() != BATTLE_ONGOING) {
+        finish_battle();
+    }
+    battle_cooldown = SDL_max(0.0f, battle_cooldown - dt);
     banner_t = SDL_max(0.0f, banner_t - dt);
+    if (!cine.active) {
+        notice_t = SDL_max(0.0f, notice_t - dt);
+    }
     if (fade_state == 1) {
         fade = SDL_min(1.0f, fade + dt * 4.0f);
         if (fade >= 1.0f) {
@@ -830,16 +1622,21 @@ void Game_Update(float dt)
             fade_state = 0;
         }
     }
+    if (cine.active && fade_state == 0) {
+        cine_update(dt);
+    }
     const bool *keys = SDL_GetKeyboardState(nullptr);
-    const bool frozen = fade_state != 0;
+    const bool frozen = fade_state != 0 || cine.active;
     const float sx = frozen ? 0.0f : (float)(Settings_ActionHeld(keys, ACTION_RIGHT) - Settings_ActionHeld(keys, ACTION_LEFT));
     const float sy = frozen ? 0.0f : (float)(Settings_ActionHeld(keys, ACTION_DOWN) - Settings_ActionHeld(keys, ACTION_UP));
 
     float wx = 0.0f;
     float wy = 0.0f;
-    player.moving = screen_to_world_dir(sx, sy, &wx, &wy);
-    if (player.moving) {
-        player.facing = screen_to_facing(sx, sy);
+    if (!cine.active) {
+        player.moving = screen_to_world_dir(sx, sy, &wx, &wy);
+        if (player.moving) {
+            player.facing = screen_to_facing(sx, sy);
+        }
     }
 
     if (player.dash_t > 0.0f) {
@@ -851,15 +1648,17 @@ void Game_Update(float dt)
             ghosts.push_back(Ghost{player.x, player.y, player.facing, GHOST_LIFE});
             player.trail_t = 0.025f;
         }
-    } else if (player.moving) {
+    } else if (player.moving && !cine.active) {
         player.x += wx * WALK_SPEED * dt;
         player.y += wy * WALK_SPEED * dt;
     }
 
-    player.walk_t = player.moving ? player.walk_t + dt : 0.0f;
-    if (player.moving != player.anim_moving) {
-        player.anim_moving = player.moving;
-        player.anim_t = 0.0f;
+    if (!cine.active) {
+        player.walk_t = player.moving ? player.walk_t + dt : 0.0f;
+        if (player.moving != player.anim_moving) {
+            player.anim_moving = player.moving;
+            player.anim_t = 0.0f;
+        }
     }
     player.anim_t += dt;
     player.dash_cd = SDL_max(0.0f, player.dash_cd - dt);
@@ -868,12 +1667,30 @@ void Game_Update(float dt)
     }
     resolve_collisions();
 
-    if (Map_Loaded() && fade_state == 0) {
+    if (fade_state == 0 && !cine.active) {
+        check_encounter();
+        if (Battle_Active()) {
+            return;
+        }
+    }
+    if (Map_Loaded() && fade_state == 0 && !cine.active) {
+        check_zones();
         const MapDoor *door = nullptr;
         const bool inside = player_in_door(&door);
         if (inside && !door_lock) {
-            pending_door = *door;
-            fade_state = 1;
+            const int from = floor_of(cur_map);
+            const int to = floor_of(door->map);
+            if (from >= 0 && to >= 0 && to < from) {
+                show_notice("No hay vuelta atras");
+                door_lock = true;
+            } else if (!floor_cleared()) {
+                show_notice(Map_Objective().empty() ? std::string("La puerta esta cerrada")
+                                                    : "Cerrado. " + Map_Objective());
+                door_lock = true;
+            } else {
+                pending_door = *door;
+                fade_state = 1;
+            }
         }
         door_lock = door_lock && inside;
     }
@@ -1417,6 +2234,7 @@ void Game_LoadSprites(SDL_Renderer *renderer, const char *sprites_dir)
     find_custom_characters();
     npc_sprites.resize(NPC_KINDS.size());
     const std::string root = sprites_dir;
+    g_sprites_root = root;
     map_renderer = renderer;
     maps_dir = root + "/../maps/";
     cur_map = START_MAP;
@@ -1506,6 +2324,13 @@ static void draw_npc(const Npc &n)
     const float fy = SDL_roundf(f.y / s) * s;
     draw_shadow(fx, fy);
     draw_sheet_sprite(npc_sprites[n.kind], fx, fy, n.facing, n.anim_t, n.moving, false, 0);
+    if (n.spot_t > 0.0f && (int)(n.spot_t * 10.0f) % 3 != 0) {
+        const float k = SDL_max(2.0f, SDL_roundf(s * 1.5f));
+        SDL_SetRenderScale(rend, k, k);
+        SDL_SetRenderDrawColor(rend, 235, 40, 40, SDL_ALPHA_OPAQUE);
+        SDL_RenderDebugText(rend, (fx - 4.0f * k) / k, (fy - 62.0f * s) / k, "!");
+        SDL_SetRenderScale(rend, 1.0f, 1.0f);
+    }
 }
 
 static void draw_player(void)
@@ -1532,6 +2357,150 @@ static void draw_ghosts(void)
         if (!draw_sheet_sprite(player_sprites, fx, fy, g.facing, 0.0f, false, true, a)) {
             draw_character(fx, fy, g.facing, 2, true, a);
         }
+    }
+}
+
+static void draw_cine_actor(const CineActor &a)
+{
+    const float s = char_scale();
+    const SDL_FPoint f = project(a.x, a.y);
+    const float fx = SDL_roundf(f.x / s) * s;
+    const float fy = SDL_roundf(f.y / s) * s;
+    draw_shadow(fx, fy);
+    draw_sheet_sprite(npc_sprites[a.kind], fx, fy, a.facing, a.anim_t, a.moving, false, 0);
+}
+
+/* Words wrapped to `cols` characters per line. */
+static std::vector<std::string> wrap_text(const std::string &text, int cols)
+{
+    std::vector<std::string> out;
+    std::string line;
+    size_t i = 0;
+    while (i < text.size()) {
+        size_t j = text.find(' ', i);
+        if (j == std::string::npos) {
+            j = text.size();
+        }
+        const std::string word = text.substr(i, j - i);
+        if (!line.empty() && (int)(line.size() + 1 + word.size()) > cols) {
+            out.push_back(line);
+            line.clear();
+        }
+        line += (line.empty() ? "" : " ") + word;
+        i = j + 1;
+    }
+    if (!line.empty()) {
+        out.push_back(line);
+    }
+    return out;
+}
+
+static void draw_text_scaled(float x, float y, const char *text, float scale)
+{
+    SDL_SetRenderScale(rend, scale, scale);
+    SDL_RenderDebugText(rend, x / scale, y / scale, text);
+    SDL_SetRenderScale(rend, 1.0f, 1.0f);
+}
+
+/* Letterbox bars, the fade, the dialogue box or caption, and the skip hint. */
+static void draw_cine_overlay(int w, int h)
+{
+    const float scale = SDL_max(2.0f, SDL_floorf((float)h / 260.0f));
+    const float bar_h = (float)h * 0.11f * cine.bars;
+    SDL_SetRenderDrawColor(rend, 0, 0, 0, SDL_ALPHA_OPAQUE);
+    SDL_FRect top = {0, 0, (float)w, bar_h};
+    SDL_FRect bottom = {0, (float)h - bar_h, (float)w, bar_h};
+    SDL_RenderFillRect(rend, &top);
+    SDL_RenderFillRect(rend, &bottom);
+    if (cine.black > 0.0f) {
+        SDL_SetRenderDrawColor(rend, 0, 0, 0, (Uint8)(255.0f * SDL_clamp(cine.black, 0.0f, 1.0f)));
+        SDL_FRect all = {0, 0, (float)w, (float)h};
+        SDL_RenderFillRect(rend, &all);
+    }
+
+    if (cine.waiting == 3) {
+        const int shown = SDL_min((int)cine.text.size(), (int)(cine.text_t * CINE_TEXT_CPS));
+        const std::string visible = cine.text.substr(0, (size_t)shown);
+        const float ch = 8.0f * scale;
+        const bool done = shown >= (int)cine.text.size();
+        const bool blink = (SDL_GetTicks() / 400) % 2 == 0;
+        if (cine.caption) {
+            const int cols = SDL_max(10, (int)((float)w * 0.7f / ch));
+            const std::vector<std::string> lines = wrap_text(visible, cols);
+            float y = (float)h * 0.45f - (float)lines.size() * ch * 0.75f;
+            SDL_SetRenderDrawColor(rend, 235, 225, 205, SDL_ALPHA_OPAQUE);
+            for (const std::string &l : lines) {
+                draw_text_scaled(((float)w - (float)l.size() * ch) * 0.5f, y, l.c_str(), scale);
+                y += ch * 1.6f;
+            }
+            if (done && blink) {
+                SDL_SetRenderDrawColor(rend, 200, 60, 60, SDL_ALPHA_OPAQUE);
+                draw_text_scaled((float)w * 0.5f - ch * 0.5f, y + ch, "v", scale);
+            }
+        } else {
+            const float box_w = SDL_min((float)w * 0.86f, 120.0f * ch);
+            const float pad = ch;
+            const int cols = SDL_max(10, (int)((box_w - pad * 2.0f) / ch));
+            const std::vector<std::string> lines = wrap_text(cine.text, cols);
+            const float box_h = pad * 2.5f + ch * 1.6f * (float)SDL_max(2, (int)lines.size()) + ch;
+            const float box_x = ((float)w - box_w) * 0.5f;
+            const float box_y = (float)h - bar_h - box_h - ch;
+            SDL_SetRenderDrawColor(rend, 8, 6, 10, 225);
+            SDL_FRect box = {box_x, box_y, box_w, box_h};
+            SDL_RenderFillRect(rend, &box);
+            SDL_SetRenderDrawColor(rend, 170, 30, 30, SDL_ALPHA_OPAQUE);
+            SDL_RenderRect(rend, &box);
+            float y = box_y + pad;
+            if (!cine.speaker.empty()) {
+                const std::string name = to_ascii(cine.speaker);
+                SDL_SetRenderDrawColor(rend, 230, 200, 120, SDL_ALPHA_OPAQUE);
+                draw_text_scaled(box_x + pad, y, name.c_str(), scale);
+                y += ch * 1.8f;
+            }
+            SDL_SetRenderDrawColor(rend, 235, 235, 235, SDL_ALPHA_OPAQUE);
+            int left = shown;
+            for (const std::string &l : lines) {
+                if (left <= 0) {
+                    break;
+                }
+                const std::string part = l.substr(0, (size_t)SDL_min(left, (int)l.size()));
+                draw_text_scaled(box_x + pad, y, part.c_str(), scale);
+                left -= (int)l.size() + 1;
+                y += ch * 1.6f;
+            }
+            if (done && blink) {
+                SDL_SetRenderDrawColor(rend, 200, 60, 60, SDL_ALPHA_OPAQUE);
+                draw_text_scaled(box_x + box_w - pad - ch, box_y + box_h - pad - ch * 0.5f, ">", scale);
+            }
+        }
+    }
+
+    const char *hint = cine.waiting == 3 ? "ENTER=Siguiente  TAB=Saltar" : "TAB=Saltar";
+    SDL_SetRenderDrawColor(rend, 150, 150, 150, SDL_ALPHA_OPAQUE);
+    SDL_RenderDebugText(rend, (float)w - (float)SDL_strlen(hint) * 8.0f - 16.0f, (float)h - 18.0f, hint);
+}
+
+/* Short messages in the middle of the screen: a locked door, a goal reached... */
+static void draw_notice(int w, int h)
+{
+    if (notice_t <= 0.0f || notice.empty()) {
+        return;
+    }
+    const float scale = SDL_max(2.0f, SDL_floorf((float)h / 300.0f));
+    const std::string text = to_ascii(notice);
+    const float ch = 8.0f * scale;
+    const int cols = SDL_max(10, (int)((float)w * 0.8f / ch));
+    const std::vector<std::string> lines = wrap_text(text, cols);
+    const Uint8 a = (Uint8)(255.0f * SDL_min(1.0f, notice_t / 0.5f));
+    float y = (float)h * 0.70f;
+    for (const std::string &l : lines) {
+        const float tw = (float)l.size() * ch;
+        SDL_SetRenderDrawColor(rend, 0, 0, 0, (Uint8)(a * 0.65f));
+        SDL_FRect bar = {((float)w - tw) * 0.5f - ch, y - ch * 0.4f, tw + ch * 2.0f, ch * 1.8f};
+        SDL_RenderFillRect(rend, &bar);
+        SDL_SetRenderDrawColor(rend, 240, 220, 170, a);
+        draw_text_scaled(((float)w - tw) * 0.5f, y, l.c_str(), scale);
+        y += ch * 2.0f;
     }
 }
 
@@ -1570,6 +2539,31 @@ static void draw_hud(int w, int h)
     SDL_RenderFillRect(rend, &dash_fg);
     SDL_SetRenderDrawColor(rend, 200, 200, 200, SDL_ALPHA_OPAQUE);
     SDL_RenderDebugText(rend, hp_x, hp_y + 32.0f, "DASH");
+    SDL_SetRenderDrawColor(rend, 150, 190, 255, SDL_ALPHA_OPAQUE);
+    std::snprintf(line, sizeof(line), "MP %d/%d", player_mp, PLAYER_MAX_MP);
+    SDL_RenderDebugText(rend, hp_x + 96.0f, hp_y + 10.0f, line);
+
+    /* The floor's goal: its "objetivo" text, or defeating its boss. */
+    std::string objective = Map_Objective();
+    if (objective.empty() && has_live_boss()) {
+        for (const Npc &n : npcs) {
+            if (npc_hostile(n.kind) && n.leader == -1) {
+                objective = "Derrota a " + std::string(NPC_KINDS[n.kind].pack);
+                objective[10] = (char)SDL_toupper((unsigned char)objective[10]); /* capitalise the name */
+                break;
+            }
+        }
+    }
+    if (Map_Loaded() && !objective.empty()) {
+        const bool done = floor_cleared();
+        const std::string goal = done ? std::string("SALIDA ABIERTA: sube") : "OBJETIVO: " + to_ascii(objective);
+        if (done) {
+            SDL_SetRenderDrawColor(rend, 120, 220, 120, SDL_ALPHA_OPAQUE);
+        } else {
+            SDL_SetRenderDrawColor(rend, 240, 210, 120, SDL_ALPHA_OPAQUE);
+        }
+        SDL_RenderDebugText(rend, hp_x, hp_y + 48.0f, goal.c_str());
+    }
 
     SDL_SetRenderScale(rend, 1.0f, 1.0f);
 
@@ -1577,7 +2571,7 @@ static void draw_hud(int w, int h)
     std::snprintf(
         hint,
         sizeof(hint),
-        "%s/%s/%s/%s=Mover  %s=Dash  ESC=Menu",
+        "%s/%s/%s/%s=Mover  %s=Dash  ESC=Pausa",
         Settings_KeyName(settings.bindings[ACTION_UP][0]),
         Settings_KeyName(settings.bindings[ACTION_LEFT][0]),
         Settings_KeyName(settings.bindings[ACTION_DOWN][0]),
@@ -1587,9 +2581,74 @@ static void draw_hud(int w, int h)
     SDL_RenderDebugText(rend, (w - (float)SDL_strlen(hint) * 8.0f) * 0.5f, (float)h - 28.0f, hint);
 }
 
+/* Battle sprites are always the high-res (hd) pack with smooth scaling, so blowing them up
+   for the fight screen doesn't pixelate them even in pixel-art mode. Only the idle sheet is
+   needed, loaded once per pack. */
+static std::map<std::string, Sprites> g_battle_cache;
+
+static const Sprites &battle_sprite_for(const std::string &pack)
+{
+    auto it = g_battle_cache.find(pack);
+    if (it != g_battle_cache.end()) {
+        return it->second;
+    }
+    Sprites sp;
+    const std::string base = g_sprites_root + "/" + pack;
+    const std::string hd = base + "/hd";
+    SDL_PathInfo info;
+    const std::string dir =
+        (SDL_GetPathInfo((hd + "/character.ini").c_str(), &info) && info.type == SDL_PATHTYPE_FILE) ? hd : base;
+    if (SpritePack_Load(&sp.pack, dir.c_str(), false)) {
+        sp.act_idle = SpritePack_Find(&sp.pack, "idle");
+        if (sp.act_idle < 0) {
+            sp.act_idle = 0;
+        }
+        sp.tex.assign(sp.pack.actions.size(), nullptr);
+        if (sp.act_idle >= 0 && SpritePack_LoadSheet(&sp.pack, sp.act_idle)) {
+            SDL_Texture *t = SDL_CreateTextureFromSurface(rend, sp.pack.actions[sp.act_idle].sheet);
+            if (t) {
+                SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
+                SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+            }
+            sp.tex[sp.act_idle] = t;
+            SpritePack_FreeSheet(&sp.pack, sp.act_idle);
+        }
+    }
+    g_battle_cache[pack] = std::move(sp);
+    return g_battle_cache[pack];
+}
+
+/* A character in the fight screen: the bosses face right, the brother faces left. */
+static void battle_draw(int sprite, float cx, float feet_y, float height, bool faces_right, float t, Uint8 alpha)
+{
+    const std::string pack = sprite < 0 ? playable().pack : NPC_KINDS[(size_t)sprite].pack;
+    const Sprites &sp = battle_sprite_for(pack);
+    const int act = sp.act_idle;
+    if (act < 0 || act >= (int)sp.tex.size() || !sp.tex[act]) {
+        return;
+    }
+    SDL_Texture *tex = sp.tex[act];
+    const SpriteAction &action = sp.pack.actions[act];
+    const int step = (int)(t * (float)action.fps);
+    const int col = action.loop ? step % action.frames : SDL_min(step, action.frames - 1);
+    const int row = ROW_OF_FACING[faces_right ? FACE_DOWN_RIGHT : FACE_DOWN_LEFT];
+    const float cw = (float)sp.pack.cell_w;
+    const float ch = (float)sp.pack.cell_h;
+    const float s = height / (float)SDL_max(1, sp.pack.feet);
+    const SDL_FRect src = {col * cw, row * ch, cw, ch};
+    const SDL_FRect dst = {cx - cw * 0.5f * s, feet_y - sp.pack.feet * s, cw * s, ch * s};
+    SDL_SetTextureAlphaMod(tex, alpha);
+    SDL_RenderTexture(rend, tex, &src, &dst);
+    SDL_SetTextureAlphaMod(tex, 255);
+}
+
 void Game_Render(SDL_Renderer *renderer, int w, int h)
 {
     rend = renderer;
+    if (Battle_Active()) {
+        Battle_Render(renderer, w, h, battle_draw);
+        return;
+    }
     const float base_p = SDL_max(1.0f, SDL_floorf((float)h / 180.0f));
     const int min_step = -(int)SDL_floorf(base_p * 0.25f);
     const int max_step = (int)SDL_floorf(base_p * 0.5f);
@@ -1612,7 +2671,7 @@ void Game_Render(SDL_Renderer *renderer, int w, int h)
 
     origin_x = 0.0f;
     origin_y = 0.0f;
-    const SDL_FPoint cam = project(player.x, player.y);
+    const SDL_FPoint cam = cine.active && cine.cam_set ? project(cine.cam_x, cine.cam_y) : project(player.x, player.y);
     origin_x = SDL_roundf((float)w * 0.5f - cam.x);
     origin_y = SDL_roundf((float)h * 0.58f - cam.y);
 
@@ -1636,7 +2695,7 @@ void Game_Render(SDL_Renderer *renderer, int w, int h)
        which the centre's key orders them right against anyone walking around them. */
     struct SortItem {
         float key;
-        int type; /* 0 pillar, 1 player, 2 npc, 3 map object */
+        int type; /* 0 pillar, 1 player, 2 npc, 3 map object, 4 cutscene actor */
         int index;
     };
     std::vector<SortItem> items;
@@ -1657,6 +2716,12 @@ void Game_Render(SDL_Renderer *renderer, int w, int h)
     for (int k = 0; k < (int)npcs.size(); ++k) {
         if (npc_sprites[npcs[k].kind].act_idle >= 0) {
             items.push_back(SortItem{npcs[k].x + npcs[k].y, 2, k});
+        }
+    }
+    for (int k = 0; k < (int)cine.actors.size(); ++k) {
+        const CineActor &a = cine.actors[k];
+        if (a.kind >= 0 && npc_sprites[a.kind].act_idle >= 0) {
+            items.push_back(SortItem{a.x + a.y, 4, k});
         }
     }
     std::sort(items.begin(), items.end(), [](const SortItem &a, const SortItem &b) {
@@ -1683,6 +2748,8 @@ void Game_Render(SDL_Renderer *renderer, int w, int h)
             }
         } else if (it.type == 2) {
             draw_npc(npcs[it.index]);
+        } else if (it.type == 4) {
+            draw_cine_actor(cine.actors[(size_t)it.index]);
         } else {
             if (!ghosts_drawn) {
                 draw_ghosts();
@@ -1696,8 +2763,13 @@ void Game_Render(SDL_Renderer *renderer, int w, int h)
         draw_ghosts();
     }
 
-    draw_hud(w, h);
-    if (Map_Loaded() && banner_t > 0.0f) {
+    if (cine.active) {
+        draw_cine_overlay(w, h);
+    } else {
+        draw_hud(w, h);
+        draw_notice(w, h);
+    }
+    if (Map_Loaded() && banner_t > 0.0f && !cine.active) {
         /* Name of the place on arrival. */
         const float scale = SDL_max(2.0f, SDL_floorf((float)h / 240.0f));
         const char *name = Map_Name().c_str();
@@ -1705,10 +2777,10 @@ void Game_Render(SDL_Renderer *renderer, int w, int h)
         const Uint8 a = (Uint8)(255.0f * SDL_min(1.0f, banner_t / 0.6f));
         SDL_SetRenderScale(rend, scale, scale);
         SDL_SetRenderDrawColor(rend, 0, 0, 0, (Uint8)(a * 0.6f));
-        SDL_FRect bar = {((float)w - tw) * 0.5f / scale - 8.0f, (float)h * 0.16f / scale - 6.0f, tw / scale + 16.0f, 20.0f};
+        SDL_FRect bar = {((float)w - tw) * 0.5f / scale - 8.0f, (float)h * 0.30f / scale - 6.0f, tw / scale + 16.0f, 20.0f};
         SDL_RenderFillRect(rend, &bar);
         SDL_SetRenderDrawColor(rend, 230, 200, 120, a);
-        SDL_RenderDebugText(rend, ((float)w - tw) * 0.5f / scale, (float)h * 0.16f / scale, name);
+        SDL_RenderDebugText(rend, ((float)w - tw) * 0.5f / scale, (float)h * 0.30f / scale, name);
         SDL_SetRenderScale(rend, 1.0f, 1.0f);
     }
     if (fade > 0.0f) {
