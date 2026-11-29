@@ -2554,7 +2554,7 @@
                 {
                  "height":0,
                  "id":168,
-                 "name":"epstein",
+                 "name":"springtrap",
                  "opacity":1,
                  "point":true,
                  "rotation":0,
@@ -2710,6 +2710,11 @@
          "value":true
         }, 
         {
+         "name":"musica",
+         "type":"string",
+         "value":"nivel3.mp3"
+        }, 
+        {
          "name":"nombre",
          "type":"string",
          "value":"Exterior"
@@ -2718,13 +2723,7 @@
          "name":"poblar",
          "type":"bool",
          "value":false
-        },
-        {
-         "name":"musica",
-         "type":"string",
-         "value":"nivel3.mp3"
-        }
-        ],
+        }],
  "renderorder":"right-down",
  "tiledversion":"1.12.2",
  "tileheight":84,

@@ -145,7 +145,7 @@ static Unit foe_template(const std::string &type)
         u.skills = {&GOLPE, &PORRAZO, &TASER_GUARDIA};
     } else if (type == "maxwell") {
         /* Celdas: the warden who recruits and locks up. */
-        u.name = "Maxwell";
+        u.name = "Nikki Maxwell";
         u.max_hp = 90;
         u.str = 10;
         u.mag = 9;
@@ -154,7 +154,7 @@ static Unit foe_template(const std::string &type)
         u.skills = {&CACHETADA, &ENCIERRO, &RECLUTAR};
     } else if (type == "hawking") {
         /* Tuberias: the scientist. Frail body, electronic voice. */
-        u.name = "Hawking";
+        u.name = "Stephen";
         u.max_hp = 120;
         u.str = 4;
         u.mag = 15;
@@ -162,7 +162,7 @@ static Unit foe_template(const std::string &type)
         u.aff[E_ELEC] = A_DRAIN;
         u.skills = {&RAYO_VOZ, &AGUJERO, &RAYO_VOZ};
     } else if (type == "gates") {
-        u.name = "Gates";
+        u.name = "Hikaru";
         u.max_hp = 95;
         u.str = 7;
         u.mag = 13;
@@ -212,9 +212,9 @@ static Unit foe_template(const std::string &type)
         u.aff[E_GAS] = A_DRAIN;
         u.aff[E_ELEC] = A_WEAK;
         u.skills = {&ACEITE, &FIESTA, &CONTRATO};
-    } else if (type == "epstein") {
+    } else if (type == "springtrap") {
         /* Exterior: the final boss. */
-        u.name = "Epstein";
+        u.name = "Springtrap";
         u.max_hp = 300;
         u.str = 13;
         u.mag = 15;
@@ -223,7 +223,8 @@ static Unit foe_template(const std::string &type)
         u.aff[E_ELEC] = A_NULL;
         u.aff[E_GAS] = A_REPEL;
         u.skills = {&AMENAZA, &DINERO, &ISLA};
-    } else {
+    } 
+    else {
         u.name = type;
         u.max_hp = 40;
         u.str = 9;
@@ -340,7 +341,7 @@ static void damage(Unit &t, int d)
     t.shake_until = now + 300;
     popup(t, std::to_string(d), WHITE);
     if (!t.alive()) {
-        add_log(t.name + (t.hero ? " ha caido." : " queda fuera de combate."));
+        add_log(t.name + (t.hero ? " esta muertisimo." : " esta mas muerto que mis mod de FNF."));
     }
 }
 
@@ -348,7 +349,7 @@ static Outcome hit_one(Unit &a, const Skill &s, Unit &t)
 {
     if (rnd(100) >= s.acc) {
         popup(t, "Fallo", GREY);
-        add_log(a.name + " falla contra " + t.name + ".");
+        add_log(a.name + " falla contra " + t.name + ". Tienes la misma precision que yo jugando al Counter Strike 1.6");
         return O_MISS;
     }
     const int e = s.elem;
@@ -360,10 +361,10 @@ static Outcome hit_one(Unit &a, const Skill &s, Unit &t)
     switch (af) {
         case A_NULL:
             popup(t, "Nulo", GREY);
-            add_log(t.name + " anula el ataque!");
+            add_log(t.name + " anula tu ataque. No deberían dejarte jugar ni el Mario JRPG.");
             return O_NULL;
         case A_REPEL:
-            add_log(t.name + " refleja el ataque!");
+            add_log(t.name + " refleja el ataque! No deberían dejarte jugar ni el Mario JRPG.");
             popup(t, "Refleja", PURPLE);
             damage(a, SDL_max(1, (int)base));
             return O_NULL;
@@ -371,22 +372,22 @@ static Outcome hit_one(Unit &a, const Skill &s, Unit &t)
             const int h = SDL_min((int)base, t.max_hp - t.hp);
             t.hp += h;
             popup(t, "+" + std::to_string(h), GREEN);
-            add_log(t.name + " absorbe el ataque!");
+            add_log(t.name + " absorbe el ataque! No deberían dejarte jugar ni el Mario JRPG.");
             return O_NULL;
         }
         case A_WEAK:
             base *= 1.5f;
-            add_log("Debilidad! " + t.name + " sufre mucho.");
+            add_log("Debilidad! " + t.name + ". Felicidades, ya no tendremos que enterrarte.");
             break;
         case A_RESIST:
             base *= 0.5f;
-            add_log(t.name + " resiste el ataque.");
+            add_log(t.name + " resiste el ataque. Prepárate para la mayor respuesta de tu vida.");
             break;
         default:
             if (s.elem == E_GOLPE && rnd(100) < 10) {
                 crit = true;
                 base *= 1.5f;
-                add_log("Golpe critico!");
+                add_log("Golpe critico! Espero que tengas un lugar seguro en donde lanzar tu teclado.");
             }
     }
     damage(t, SDL_max(1, (int)base));
@@ -407,7 +408,7 @@ static void perform(Unit &a, const Skill &s, std::vector<Unit *> targets)
     g_actor_t0 = SDL_GetTicks();
     g_actor_lunge = !s.heal && !s.pass;
     if (s.pass) {
-        add_log(a.name + " pasa el turno.");
+        add_log(a.name + " pasa el turno. Recontra original tu movida.");
         popup(a, "Pasar", YELLOW);
         icons.spend_half();
         finish();
@@ -418,13 +419,13 @@ static void perform(Unit &a, const Skill &s, std::vector<Unit *> targets)
             const int h = SDL_min(s.power + a.mag * 2, t->max_hp - t->hp);
             t->hp += h;
             popup(*t, "+" + std::to_string(h), GREEN);
-            add_log(a.name + " usa " + s.name + ".");
+            //add_log(a.name + " usa " + s.name + ".");
         }
         icons.spend_full();
         finish();
         return;
     }
-    add_log(a.name + " usa " + s.name + ".");
+    //add_log(a.name + " usa " + s.name + ".");
     Outcome worst = O_WEAK;
     for (Unit *t : targets) {
         const Outcome o = hit_one(a, s, *t);
@@ -436,7 +437,7 @@ static void perform(Unit &a, const Skill &s, std::vector<Unit *> targets)
     switch (worst) {
         case O_WEAK:
             icons.spend_half();
-            add_log(">> Medio icono (parpadea)");
+            add_log("Felicidades, solo gastaste medio turno. A ver si no fallas el siguiente ataque.");
             break;
         case O_NORMAL:
             icons.spend_full();
@@ -444,11 +445,11 @@ static void perform(Unit &a, const Skill &s, std::vector<Unit *> targets)
         case O_MISS:
             icons.spend_full();
             icons.spend_full();
-            add_log(">> Fallo: se pierden 2 iconos");
+            add_log("Tremendo fallo. Sabias que el Mario RPG es mas sencillo que esto, verdad?");
             break;
         case O_NULL:
             icons.clear();
-            add_log(">> Se pierden TODOS los iconos!");
+            add_log("Bueno, espero que no te mate el siguiente ataque.");
             break;
     }
     finish();
@@ -459,13 +460,11 @@ static void after_action(void)
     if (!hero.alive()) {
         state = S_END;
         won = false;
-        add_log("El hermano ha caido...");
         return;
     }
     if (team_alive(1).empty()) {
         state = S_END;
         won = true;
-        add_log("Victoria!");
         return;
     }
     if (icons.total() == 0) {
@@ -1135,9 +1134,9 @@ void Battle_Render(SDL_Renderer *renderer, int w, int h, BattleDrawFn draw)
 
     if (state == S_END) {
         rect(0, 0, 960, 540, {0, 0, 0, 255}, true, 150);
-        const std::string title = won ? "VICTORIA" : "HAS CAIDO";
+        const std::string title = won ? "HAS SOBREVIVIDO" : "ESTAS MUERTISIMO";
         text_outlined(480 - text_w(title, 5.0f) * 0.5f, 210, title, won ? YELLOW : RED, 5.0f);
-        const std::string sub = won ? "ENTER para continuar" : "ENTER para reintentar el piso";
+        const std::string sub = won ? "ENTER para continuar" : "ENTER para hacernos los locos con tu muerte";
         text_outlined(480 - text_w(sub, 2.0f) * 0.5f, 290, sub, WHITE, 2.0f);
     }
 
@@ -1150,3 +1149,4 @@ void Battle_Render(SDL_Renderer *renderer, int w, int h, BattleDrawFn draw)
     }
     SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_NONE);
 }
+

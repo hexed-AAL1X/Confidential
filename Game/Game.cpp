@@ -577,7 +577,7 @@ static const Boss BOSSES[] = {
     {"lavey", {"cult_priest", "cult_priest"}},  /* Templo: the occultist and his priests */
     {"trump", {"clinton"}},                     /* Fiesta */
     {"diddy", {}},                              /* Piscinas */
-    {"epstein", {}},                            /* Exterior: the final boss */
+    {"springtrap", {}},                            /* Exterior: the final boss */
 };
 
 static const Boss *boss_of_pack(const std::string &pack)
@@ -600,10 +600,15 @@ static bool npc_is_guard(int kind)
     return std::string(NPC_KINDS[kind].pack) == "guardia";
 }
 
+static bool npc_is_purple_guy(int kind)
+{
+    return std::string(NPC_KINDS[kind].pack) == "purple_guy";
+}
+
 /* Persiguen al verte y pelean si te alcanzan. */
 static bool npc_hostile(int kind)
 {
-    return npc_is_boss(kind) || npc_is_guard(kind);
+    return npc_is_boss(kind) || npc_is_guard(kind) || npc_is_purple_guy(kind);
 }
 
 /* The bosses: they chase on sight and fight when they catch you (a turn-based fight). */
@@ -705,14 +710,12 @@ static void finish_battle(void)
                 remove_npc(k);
             }
         }
-        player_mp = SDL_min(PLAYER_MAX_MP, player_mp + 4);
+        player_mp = SDL_min(PLAYER_MAX_MP, player_mp + 10);
         if (boss_fight) {
             if (std::find(cleared_maps.begin(), cleared_maps.end(), cur_map) == cleared_maps.end()) {
                 cleared_maps.push_back(cur_map);
             }
-            show_notice("Jefe derrotado: la salida esta abierta");
-        } else {
-            show_notice("Guardias derrotados");
+            show_notice("Derrotaste al jefe. Salida desbloqueada");
         }
     } else {
         player_hp = PLAYER_MAX_HP;
@@ -2549,15 +2552,13 @@ static void draw_hud(int w, int h)
     if (objective.empty() && has_live_boss()) {
         for (const Npc &n : npcs) {
             if (npc_hostile(n.kind) && n.leader == -1) {
-                objective = "Derrota a " + std::string(NPC_KINDS[n.kind].pack);
-                objective[10] = (char)SDL_toupper((unsigned char)objective[10]); /* capitalise the name */
                 break;
             }
         }
     }
     if (Map_Loaded() && !objective.empty()) {
         const bool done = floor_cleared();
-        const std::string goal = done ? std::string("SALIDA ABIERTA: sube") : "OBJETIVO: " + to_ascii(objective);
+        const std::string goal = done ? std::string("SALIDA ABIERTA: sube") : std::string("Te falta vencer al jefe del nivel");
         if (done) {
             SDL_SetRenderDrawColor(rend, 120, 220, 120, SDL_ALPHA_OPAQUE);
         } else {
