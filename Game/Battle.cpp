@@ -219,7 +219,7 @@ static Unit foe_template(const std::string &type)
         u.str = 13;
         u.mag = 15;
         u.aff[E_FUEGO] = A_WEAK;
-        u.aff[E_GOLPE] = A_RESIST;
+        //u.aff[E_GOLPE] = A_RESIST;
         u.aff[E_ELEC] = A_NULL;
         u.aff[E_GAS] = A_REPEL;
         u.skills = {&AMENAZA, &DINERO, &ISLA};

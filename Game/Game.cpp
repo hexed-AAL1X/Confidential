@@ -160,52 +160,7 @@ struct PlayableCharacter {
     const char *npc;  /* NPC_KINDS pack left out while playing as them, or nullptr */
 };
 static const PlayableCharacter BUILTIN_PLAYABLE[] = {
-    {"players/hermano", "El hermano", nullptr},
-    {"player", "Jeffrey Epstein", nullptr},
-    {"players/trump", "Donald Trump", "trump"},
-    {"players/clinton", "Bill Clinton", "clinton"},
-    {"players/michael", "Michael Jackson", "michael"},
-    {"players/pope", "El Papa", "pope"},
-    {"players/anonymous", "Anonymous", "anonymous"},
-    {"players/gates", "Bill Gates", "gates"},
-    {"players/diddy", "P. Diddy", "diddy"},
-    {"players/cult_priest", "Sumo Sacerdote", "cult_priest"},
-    {"players/cult_acolyte", "Acolito", nullptr},
-    {"players/kirk", "Charlie Kirk", "kirk"},
-    {"players/maxwell", "Ghislaine Maxwell", "maxwell"},
-    {"players/andrew", "Principe Andres", "andrew"},
-    {"players/manson", "Charles Manson", "manson"},
-    {"players/manson_girl", "Chica de la Familia", nullptr},
-    {"players/lavey", "Anton LaVey", "lavey"},
-    {"players/escobar", "Pablo Escobar", "escobar"},
-    {"players/cia", "Agente de la CIA", nullptr},
-    {"players/mossad", "Agente del Mossad", "mossad"},
-    {"players/illuminati", "Illuminati", nullptr},
-    {"players/billionaire", "Multimillonario anonimo", "billionaire"},
-    {"players/politico", "Politico corrupto", "politico"},
-    {"players/mib", "Hombre de negro", nullptr},
-    {"players/dictador", "Dictador", "dictador"},
-    {"players/conspiranoico", "Conspiranoico", "conspiranoico"},
-    {"players/maduro", "Nicolas Maduro", "maduro"},
-    {"players/kim", "Kim Jong Un", "kim"},
-    {"players/putin", "Vladimir Putin", "putin"},
-    {"players/musk", "Elon Musk", "musk"},
-    {"players/zuckerberg", "Mark Zuckerberg", "zuckerberg"},
-    {"players/fujimori", "Alberto Fujimori", "fujimori"},
-    {"players/jesus", "Jesucristo", "jesus"},
-    {"players/homelander", "Homelander", "homelander"},
-    {"players/walter_white", "Walter White", "walter_white"},
-    {"players/bateman", "Patrick Bateman", "bateman"},
-    {"players/hitler", "Adolf Hitler", "hitler"},
-    {"players/bin_laden", "Osama bin Laden", "bin_laden"},
-    {"players/ricardo", "Ricardo Milos", "ricardo"},
-    {"players/alex", "Alex DeLarge", "alex"},
-    {"players/dim", "Dim", "dim"},
-    {"players/georgie", "Georgie", "georgie"},
-    {"players/pete", "Pete", "pete"},
-    {"players/springtrap", "Springtrap", "springtrap"},
-    {"players/purple_guy", "Purple Guy", "purple_guy"},
-    {"players/gary_coleman", "Gary Coleman", "gary_coleman"},
+    {"players/hermano", "El hermano", nullptr}
 };
 static std::vector<PlayableCharacter> PLAYABLE(std::begin(BUILTIN_PLAYABLE), std::end(BUILTIN_PLAYABLE));
 
@@ -635,11 +590,27 @@ static const Boss *boss_of_pack(const std::string &pack)
     return nullptr;
 }
 
-/* The bosses: they chase on sight and fight when they catch you (a turn-based fight). */
-static bool npc_hostile(int kind)
+static bool npc_is_boss(int kind)
 {
     return boss_of_pack(NPC_KINDS[kind].pack) != nullptr;
 }
+
+static bool npc_is_guard(int kind)
+{
+    return std::string(NPC_KINDS[kind].pack) == "guardia";
+}
+
+/* Persiguen al verte y pelean si te alcanzan. */
+static bool npc_hostile(int kind)
+{
+    return npc_is_boss(kind) || npc_is_guard(kind);
+}
+
+/* The bosses: they chase on sight and fight when they catch you (a turn-based fight). */
+/*static bool npc_hostile(int kind)
+{
+    return boss_of_pack(NPC_KINDS[kind].pack) != nullptr;
+}*/
 
 
 static std::vector<int> battle_npcs; /* indices into npcs of who's in the fight (just the boss on the map) */
@@ -680,12 +651,28 @@ static void check_encounter(void)
     if (first < 0) {
         return;
     }
+        
     battle_npcs = {first};
     std::vector<BattleFoe> foes;
     foes.push_back(BattleFoe{NPC_KINDS[npcs[first].kind].pack, npcs[first].kind});
+
     if (const Boss *b = boss_of_pack(NPC_KINDS[npcs[first].kind].pack)) {
         for (const char *ally : b->allies) {
             foes.push_back(BattleFoe{ally, kind_of_pack(ally)});
+        }
+    } else {
+        /* Guardia: arrastra a otros guardias cercanos (máx. 3 en total). */
+        for (int k = 0; k < (int)npcs.size() && battle_npcs.size() < 3; ++k) {
+            const Npc &o = npcs[k];
+            if (k == first || !npc_is_guard(o.kind) || o.leader != -1) {
+                continue;
+            }
+            const float dx = o.x - npcs[first].x;
+            const float dy = o.y - npcs[first].y;
+            if (dx * dx + dy * dy < 5.0f * 5.0f) {
+                battle_npcs.push_back(k);
+                foes.push_back(BattleFoe{NPC_KINDS[o.kind].pack, o.kind});
+            }
         }
     }
     player.moving = false;
@@ -705,6 +692,12 @@ static void finish_battle(void)
         n.alert = 0.0f;
     }
     if (r == BATTLE_WON) {
+        bool boss_fight = false;
+        for (int k : battle_npcs) {
+            if (k < (int)npcs.size() && npc_is_boss(npcs[k].kind)) {
+                boss_fight = true;
+            }
+        }
         std::vector<int> gone = battle_npcs;
         std::sort(gone.rbegin(), gone.rend());
         for (int k : gone) {
@@ -713,11 +706,14 @@ static void finish_battle(void)
             }
         }
         player_mp = SDL_min(PLAYER_MAX_MP, player_mp + 4);
-        /* Beating the floor's boss opens the way up. */
-        if (std::find(cleared_maps.begin(), cleared_maps.end(), cur_map) == cleared_maps.end()) {
-            cleared_maps.push_back(cur_map);
+        if (boss_fight) {
+            if (std::find(cleared_maps.begin(), cleared_maps.end(), cur_map) == cleared_maps.end()) {
+                cleared_maps.push_back(cur_map);
+            }
+            show_notice("Jefe derrotado: la salida esta abierta");
+        } else {
+            show_notice("Guardias derrotados");
         }
-        show_notice("Jefe derrotado: la salida esta abierta");
     } else {
         player_hp = PLAYER_MAX_HP;
         player_mp = PLAYER_MAX_MP;
@@ -726,6 +722,9 @@ static void finish_battle(void)
         enter_map(map, arrival.c_str());
         show_notice("Vuelves a intentarlo");
     }
+
+    
+    
     battle_npcs.clear();
 }
 
@@ -733,7 +732,8 @@ static void finish_battle(void)
 
 /* Floors from the bottom up. You only go up: a floor's way up opens once its goal is done,
    and there's no going back down. */
-static const char *const FLOORS[] = {"celdas.tmj", "tuberias.tmj", "templo.tmj", "mansion.tmj", "piscinas.tmj", "isla.tmj"};
+//static const char *const FLOORS[] = {"celdas.tmj", "tuberias.tmj", "templo.tmj", "mansion.tmj", "piscinas.tmj", "isla.tmj"};
+static const char *const FLOORS[] = {"celdas.tmj", "tuberias.tmj", "isla.tmj"};
 static const int FLOOR_COUNT = (int)(sizeof(FLOORS) / sizeof(FLOORS[0]));
 static std::vector<bool> zone_done; /* per zone of the current map */
 static std::string notice;

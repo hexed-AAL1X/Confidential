@@ -9,6 +9,7 @@
 #include "AssetPath.hpp"
 #include "Game.hpp"
 #include "Settings.hpp"
+#include "Video.hpp"
 
 static SDL_Window *window = NULL;
 static SDL_Renderer *renderer = NULL;
@@ -34,6 +35,7 @@ static int fps_value = 0;
 static SDL_Texture *triangle_tex = NULL;
 static SDL_Texture *logo_tex = NULL;
 static SDL_TimerID wake_timer = 0;
+static VideoPlayer intro_video;
 
 static const char *const BG_FILES[] = {
     "isla_pano1.png",
@@ -59,6 +61,7 @@ static SDL_Texture *orbit_tex = NULL;
 static int orbit_shown = -1;
 
 enum Screen {
+    SCREEN_VIDEO, //Video
     SCREEN_WARNING,
     SCREEN_MENU,
     SCREEN_LOAD,
@@ -68,7 +71,8 @@ enum Screen {
     SCREEN_GAME
 };
 
-static Screen screen = SCREEN_WARNING;
+static Screen screen = SCREEN_VIDEO;
+//static Screen screen = SCREEN_WARNING;
 static int option = 0;
 static int load_option = 0;
 static int options_option = 0;
@@ -638,6 +642,17 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
             SDL_free(path);
         }
     }
+
+    char *video_path = nullptr;
+    SDL_asprintf(&video_path, "%sassets/video/Dakota.webm", Asset_Root());
+    if (video_path && intro_video.open(renderer, video_path)) {
+        screen = SCREEN_VIDEO;
+    } else {
+        SDL_Log("No se pudo abrir la intro: %s", video_path ? video_path : "(null)");
+        screen = SCREEN_WARNING;
+        warning_start_ticks = SDL_GetTicks();
+    }
+    SDL_free(video_path);
 
     apply_audio();
 
@@ -2094,6 +2109,14 @@ static void play_confirm(void)
     play_sfx(confirm_sfx);
 }
 
+/* Termina la intro (por fin del video o por saltarla) y empieza el aviso. */
+static void end_intro_video(void)
+{
+    intro_video.close();
+    screen = SCREEN_WARNING;
+    warning_start_ticks = SDL_GetTicks();
+}
+
 SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event)
 {
     (void)appstate;
@@ -2127,6 +2150,10 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event)
         return SDL_APP_CONTINUE;
     }
 
+    if (screen == SCREEN_VIDEO) {
+        end_intro_video();
+        return SDL_APP_CONTINUE;
+    }
     if (screen == SCREEN_WARNING) {
         if (key_down && event->key.scancode == SDL_SCANCODE_ESCAPE) {
             start_fade_out();
@@ -2527,20 +2554,31 @@ SDL_AppResult SDL_AppIterate(void *appstate)
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
     SDL_RenderClear(renderer);
 
+    /* Cuando acaba el aviso, pasa al menú. */
     if (screen == SCREEN_WARNING) {
         const Uint64 elapsed = SDL_GetTicks() - warning_start_ticks;
-        const Uint64 pause_end = WARNING_TYPE_MS + WARNING_PAUSE_MS;
-        const Uint64 fade_end = pause_end + WARNING_FADE_OUT_MS;
+        const Uint64 fade_end = WARNING_TYPE_MS + WARNING_PAUSE_MS + WARNING_FADE_OUT_MS;
         if (elapsed >= fade_end) {
             go_to_menu();
         }
     }
 
-    if (screen == SCREEN_WARNING) {
+    if (screen == SCREEN_VIDEO) {
+        intro_video.update();
+        if (intro_video.isFinished()) {
+            end_intro_video();
+        } else {
+            intro_video.render(renderer);
+        }
+    }
+
+    if (screen == SCREEN_VIDEO) {
+        /* ya dibujado arriba: nada más que pintar */
+    } else if (screen == SCREEN_WARNING) {
         const Uint64 elapsed = SDL_GetTicks() - warning_start_ticks;
         const int visible_chars = warning_visible_chars(elapsed);
         update_typewriter_sfx(visible_chars);
-        orbit_prefetch(0); /* the approach starts with the menu; have its first frames ready */
+        orbit_prefetch(0);
 
         const float scale = ui_text_scale();
         SDL_SetRenderScale(renderer, scale, scale);
@@ -2619,11 +2657,23 @@ SDL_AppResult SDL_AppIterate(void *appstate)
     return SDL_APP_CONTINUE;
 }
 
+
+/*
+    if (screen == SCREEN_WARNING) {
+        const Uint64 elapsed = SDL_GetTicks() - warning_start_ticks;
+        const Uint64 pause_end = WARNING_TYPE_MS + WARNING_PAUSE_MS;
+        const Uint64 fade_end = pause_end + WARNING_FADE_OUT_MS;
+        if (elapsed >= fade_end) {
+            go_to_menu();
+        }
+    }*/
+
 void SDL_AppQuit(void *appstate, SDL_AppResult result)
 {
     (void)appstate;
     (void)result;
 
+    intro_video.close();
     if (wake_timer) {
         SDL_RemoveTimer(wake_timer);
         wake_timer = 0;
